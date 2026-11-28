@@ -5,6 +5,7 @@ import {
   CircleAlert,
   LogIn,
   LogOut,
+  Mail,
   Settings2,
   Ticket,
   UserRound,
@@ -18,6 +19,7 @@ import {
   useNotificationsQuery,
 } from "@/api/hooks";
 import { Wordmark } from "@/components/brand/wordmark";
+import { useToast } from "@/components/feedback/toast-provider";
 import { PlayerAvatar } from "@/components/friendarazzi/player-avatar";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -38,6 +40,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const benutzer = useBenutzerQuery();
   const notifications = useNotificationsQuery();
   const auth = useAuthMutations();
+  const toast = useToast();
   const unreadCount = notifications.data?.unreadCount ?? 0;
   const normalizedPath = pathname.replace(/\/$/, "") || "/";
   const onAuthRoute = ["/anmeldung", "/registrierung", "/passwort"].includes(
@@ -247,6 +250,51 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 Deine Sitzung konnte nicht überprüft werden. Bitte lade die
                 Seite erneut oder melde dich an.
               </p>
+            </Alert>
+          </div>
+        ) : null}
+        {isAuthenticated &&
+        benutzer.data &&
+        !benutzer.data.emailVerified &&
+        !onAuthRoute ? (
+          <div className="mx-auto w-full max-w-6xl px-4 pt-4 sm:px-6">
+            <Alert variant="info" icon={<Mail aria-hidden="true" />}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm font-medium text-ink">
+                  Bitte bestätige deine E-Mail-Adresse (
+                  <span className="font-mono font-bold">
+                    {benutzer.data.eMailAdresse}
+                  </span>
+                  ), um mehr als ein Spiel zu starten oder E-Mail-Hinweise zu
+                  erhalten.
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={auth.resendVerificationEmail.isPending}
+                  onClick={() => {
+                    auth.resendVerificationEmail.mutate(undefined, {
+                      onSuccess: () => {
+                        toast.success(
+                          "resend-verification",
+                          "Bestätigungs-Mail erneut gesendet – schau in dein Postfach.",
+                        );
+                      },
+                      onError: () => {
+                        toast.error(
+                          "resend-verification-err",
+                          "Konnte gerade keine neue Bestätigungs-Mail senden. Bitte warte kurz.",
+                        );
+                      },
+                    });
+                  }}
+                >
+                  {auth.resendVerificationEmail.isPending
+                    ? "Wird gesendet …"
+                    : "Bestätigungs-Mail erneut senden"}
+                </Button>
+              </div>
             </Alert>
           </div>
         ) : null}

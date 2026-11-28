@@ -59,7 +59,7 @@ async fn die_nachricht_trägt_empfänger_betreff_klartext_und_html() {
     assert!(roh.contains("Content-Type: text/html"), "{roh}");
     let rumpf = entfalte_quoted_printable(&roh);
     assert!(
-        rumpf.contains("https://friendarazzi.app/registrierung?token=abc"),
+        rumpf.contains("https://friendarazzi.app/registrierung/bestaetigen?token=abc"),
         "der Link steht unversehrt im Rumpf: {rumpf}"
     );
     assert!(!roh.contains("List-Unsubscribe:"));

@@ -13,13 +13,12 @@ pub struct KontoId(pub Uuid);
 pub struct NeuesKonto {
     benutzer_id: BenutzerId,
     password_hash: HashedPasswort,
-    bestätigt_am: DateTime<Utc>,
+    verified_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
 }
 
 impl NeuesKonto {
-    /// A Konto only ever exists for a confirmed address (rule 3), so the confirmation
-    /// timestamp is not optional: it is the moment registration completed.
+    /// New password credentials start unverified (fail-closed) until inbox ownership is proved.
     pub fn neu(
         benutzer_id: BenutzerId,
         password_hash: HashedPasswort,
@@ -28,9 +27,14 @@ impl NeuesKonto {
         Self {
             benutzer_id,
             password_hash,
-            bestätigt_am: created_at,
+            verified_at: None,
             created_at,
         }
+    }
+
+    pub fn with_verified_at(mut self, verified_at: Option<DateTime<Utc>>) -> Self {
+        self.verified_at = verified_at;
+        self
     }
 
     pub fn benutzer_id(&self) -> BenutzerId {
@@ -41,8 +45,8 @@ impl NeuesKonto {
         &self.password_hash
     }
 
-    pub fn bestätigt_am(&self) -> DateTime<Utc> {
-        self.bestätigt_am
+    pub fn verified_at(&self) -> Option<DateTime<Utc>> {
+        self.verified_at
     }
 
     pub fn created_at(&self) -> DateTime<Utc> {
@@ -56,7 +60,7 @@ pub struct Konto {
     id: KontoId,
     benutzer_id: BenutzerId,
     password_hash: HashedPasswort,
-    bestätigt_am: DateTime<Utc>,
+    verified_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
 }
 
@@ -66,7 +70,7 @@ impl Konto {
             id,
             benutzer_id: neu.benutzer_id,
             password_hash: neu.password_hash,
-            bestätigt_am: neu.bestätigt_am,
+            verified_at: neu.verified_at,
             created_at: neu.created_at,
         }
     }
@@ -75,14 +79,14 @@ impl Konto {
         id: KontoId,
         benutzer_id: BenutzerId,
         password_hash: HashedPasswort,
-        bestätigt_am: DateTime<Utc>,
+        verified_at: Option<DateTime<Utc>>,
         created_at: DateTime<Utc>,
     ) -> Self {
         Self {
             id,
             benutzer_id,
             password_hash,
-            bestätigt_am,
+            verified_at,
             created_at,
         }
     }
@@ -99,8 +103,19 @@ impl Konto {
         &self.password_hash
     }
 
-    pub fn bestätigt_am(&self) -> DateTime<Utc> {
-        self.bestätigt_am
+    pub fn verified_at(&self) -> Option<DateTime<Utc>> {
+        self.verified_at
+    }
+
+    pub fn is_verified(&self) -> bool {
+        self.verified_at.is_some()
+    }
+
+    /// Record email confirmation time once; repeated confirmations keep the original timestamp.
+    pub fn verify(&mut self, at: DateTime<Utc>) {
+        if self.verified_at.is_none() {
+            self.verified_at = Some(at);
+        }
     }
 
     pub fn created_at(&self) -> DateTime<Utc> {
@@ -109,7 +124,7 @@ impl Konto {
 
     /// Replace the credential. Used by `PasswortWiederherstellen`; every Anmelde-Sitzung
     /// of the owner is ended separately by that use case.
-    pub fn setze_password_hash(&mut self, password_hash: HashedPasswort) {
+    pub fn set_password_hash(&mut self, password_hash: HashedPasswort) {
         self.password_hash = password_hash;
     }
 }
@@ -133,20 +148,36 @@ mod tests {
     }
 
     #[test_log::test]
-    fn neues_konto_bestätigt_die_adresse() {
+    fn new_konto_defaults_to_unverified() {
         let neu = NeuesKonto::neu(BenutzerId(Uuid::nil()), hash().clone(), jetzt());
-        assert_eq!(neu.bestätigt_am(), jetzt());
+        assert_eq!(neu.verified_at(), None);
+        let konto = Konto::neu(KontoId(Uuid::nil()), neu);
+        assert!(!konto.is_verified());
+    }
+
+    #[test_log::test]
+    fn verify_sets_timestamp_once() {
+        let mut konto = Konto::neu(
+            KontoId(Uuid::nil()),
+            NeuesKonto::neu(BenutzerId(Uuid::nil()), hash().clone(), jetzt()),
+        );
+        let later = jetzt() + chrono::Duration::minutes(10);
+        konto.verify(jetzt());
+        konto.verify(later);
+        assert!(konto.is_verified());
+        assert_eq!(konto.verified_at(), Some(jetzt()));
     }
 
     #[test_log::test]
     fn from_parts_roundtrip() {
-        let neu = NeuesKonto::neu(BenutzerId(Uuid::nil()), hash().clone(), jetzt());
+        let neu = NeuesKonto::neu(BenutzerId(Uuid::nil()), hash().clone(), jetzt())
+            .with_verified_at(Some(jetzt()));
         let original = Konto::neu(KontoId(Uuid::nil()), neu);
         let geladen = Konto::from_parts(
             original.id(),
             original.benutzer_id(),
             original.password_hash().clone(),
-            original.bestätigt_am(),
+            original.verified_at(),
             original.created_at(),
         );
         assert_eq!(original, geladen);

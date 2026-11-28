@@ -14,11 +14,11 @@ use crate::{
         EmailAdresse,
         konto::{KlartextPasswort, RefreshToken, dummy_verify, verify_password},
     },
-    ports::{ClientKey, RepositoryError, ThrottleAction},
+    ports::{RepositoryError, ThrottleAction, ThrottleKey},
     service::{SessionAusgestellt, UseCase},
 };
 
-use super::{claims_for_session, new_session};
+use super::{claims_for_session, is_user_verified, new_session};
 
 /// Every way `Anmeldung` may refuse.
 #[derive(Debug, thiserror::Error)]
@@ -49,7 +49,7 @@ pub struct Anmeldung {
     pub email: EmailAdresse,
     pub passwort: KlartextPasswort,
     /// Throttle key. Never the address: that would let anybody lock an owner out.
-    pub client_key: ClientKey,
+    pub throttle_key: ThrottleKey,
 }
 
 #[async_trait]
@@ -61,7 +61,7 @@ impl UseCase<SessionAusgestellt> for Anmeldung {
         let jetzt = ctx.clock().now();
 
         ctx.throttle()
-            .check(&self.client_key, ThrottleAction::Anmeldung, jetzt)
+            .check(&self.throttle_key, ThrottleAction::Anmeldung, jetzt)
             .await
             .change_context(AnmeldungFehler::Gedrosselt)?;
 
@@ -109,8 +109,13 @@ impl UseCase<SessionAusgestellt> for Anmeldung {
                 .map_err(IntoReport::into_report)
                 .change_context(AnmeldungFehler::SessionSpeichern)?;
 
+            let email_verified = is_user_verified(&uow, &benutzer)
+                .await
+                .change_context(AnmeldungFehler::KontoLaden)?;
+
             Ok::<_, Report<AnmeldungFehler>>(SessionAusgestellt {
                 benutzer: benutzer.cloned_data(),
+                email_verified,
                 session_id: session.id(),
                 refresh_token,
                 claims: claims_for_session(&ctx, benutzer.id(), session.id(), jetzt),
@@ -128,7 +133,7 @@ impl UseCase<SessionAusgestellt> for Anmeldung {
             {
                 if let Err(fehler) = ctx
                     .throttle()
-                    .increment(&self.client_key, ThrottleAction::Anmeldung, jetzt)
+                    .increment(&self.throttle_key, ThrottleAction::Anmeldung, jetzt)
                     .await
                 {
                     tracing::warn!(fehler = %fehler, "der fehlgeschlagene Anmeldeversuch konnte nicht gezählt werden");
@@ -140,7 +145,7 @@ impl UseCase<SessionAusgestellt> for Anmeldung {
 
         if let Err(fehler) = ctx
             .throttle()
-            .reset(&self.client_key, ThrottleAction::Anmeldung)
+            .reset(&self.throttle_key, ThrottleAction::Anmeldung)
             .await
         {
             tracing::warn!(fehler = %fehler, "die Drossel konnte nicht zurückgesetzt werden");

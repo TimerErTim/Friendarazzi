@@ -12,10 +12,10 @@ use friendarazzi_core::{
         konto::{KlartextPasswort, SecretToken, SessionId},
         target_quotas_for_author,
     },
-    ports::{ClientKey, Clock, RepositoryError},
+    ports::{Clock, RepositoryError, ThrottleKey},
     service::{
-        CreateGame, DraftPromptInput, JoinGame, LockDraftPrompts, RegistrierungAbschließen,
-        RegistrierungStarten, SaveDraftPrompts, StartDrafting,
+        CreateGame, DraftPromptInput, EmailBestätigen, JoinGame, LockDraftPrompts, Registrieren,
+        SaveDraftPrompts, StartDrafting,
     },
     uow::UnitOfWorkProvider,
 };
@@ -28,33 +28,34 @@ pub fn test_time() -> DateTime<Utc> {
 }
 
 async fn register(app: &App, mail: &FakeMailSender, email: &str) -> AuthContext {
-    let client_key = ClientKey::new("127.0.0.1".parse().unwrap(), email.to_owned());
-    app.execute(
-        AuthContext::Anonymous,
-        RegistrierungStarten {
-            email: EmailAdresse::normalisiert(email).unwrap(),
-            client_key: client_key.clone(),
-        },
-    )
-    .await
-    .unwrap();
+    let throttle_key = ThrottleKey::ip("127.0.0.1".parse().unwrap());
+    let session = app
+        .execute(
+            AuthContext::Anonymous,
+            Registrieren {
+                email: EmailAdresse::normalisiert(email).unwrap(),
+                passwort: KlartextPasswort::neu("korrekt-pferd-batterie").unwrap(),
+                display_name: None,
+                throttle_key,
+            },
+        )
+        .await
+        .unwrap();
     let text = mail.latest().text("https://friendarazzi.app");
     let start = text.find("token=").unwrap() + "token=".len();
     let token_str: String = text[start..]
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
-    let session = app
-        .execute(
-            AuthContext::Anonymous,
-            RegistrierungAbschließen {
-                token: SecretToken::try_from(token_str.as_str()).unwrap(),
-                passwort: KlartextPasswort::neu("korrekt-pferd-batterie").unwrap(),
-                client_key,
-            },
-        )
-        .await
-        .unwrap();
+    app.execute(
+        AuthContext::Anonymous,
+        EmailBestätigen {
+            token: SecretToken::try_from(token_str.as_str()).unwrap(),
+            throttle_key,
+        },
+    )
+    .await
+    .unwrap();
     AuthContext::Authenticated {
         session_id: SessionId(Uuid::new_v4()),
         benutzer_id: session.benutzer.id(),

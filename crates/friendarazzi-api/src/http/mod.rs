@@ -13,7 +13,7 @@ use friendarazzi_core::{
 use poem::web::RealIp;
 use poem_openapi::{
     Multipart, OpenApi, OpenApiService, ServerObject, Tags,
-    param::{Cookie, Header, Path},
+    param::{Cookie, Path},
     payload::Json,
     types::multipart::Upload,
 };
@@ -33,17 +33,17 @@ use crate::{
     api::{
         FriendarazziAppApi,
         requests::{
-            AnmeldungRequest, BenutzerLoeschungRequest, CreateGameRequest, JoinGameRequest,
-            PasswortVergessenRequest, PasswortWiederherstellenRequest,
-            RegistrierungAbschlussRequest, RegistrierungStartRequest, SaveDraftPromptsRequest,
-            SetGameWatchRequest, UnsubscribeNotificationRequest, UpdateGameSettingsRequest,
+            AnmeldungRequest, BenutzerLoeschungRequest, CreateGameRequest, EmailBestaetigenRequest,
+            JoinGameRequest, PasswortVergessenRequest, PasswortWiederherstellenRequest,
+            RegistrierungRequest, SaveDraftPromptsRequest, SetGameWatchRequest,
+            UnsubscribeNotificationRequest, UpdateGameSettingsRequest,
             UpdateNotificationPreferencesRequest, UpdateProfileRequest,
         },
     },
     schema::{
-        AuthenticatedBenutzer, BuildVersion, CaptureOutcome, GameDetail, GameSummary, MailHealth,
-        NotificationPreferences, NotificationsInbox, Ok, StarterDeck, UnsubscribeOutcome,
-        UserGallery, UserProfile,
+        AuthenticatedBenutzer, BuildVersion, CaptureOutcome, GameDetail, GameInvitePreview,
+        GameSummary, MailHealth, NotificationPreferences, NotificationsInbox, Ok, StarterDeck,
+        UnsubscribeOutcome, UserGallery, UserProfile,
     },
 };
 
@@ -177,9 +177,9 @@ impl FriendarazziApiSpec {
         self.app_api.game_create(auth, body.0).await.into()
     }
 
-    /// Look up a game summary by invite code.
+    /// Look up a safe public game preview by invite code.
     ///
-    /// Used by `/join` invite links to preview lobby details before joining.
+    /// Used by `/join` invite links to preview lobby details before signing in or joining.
     #[oai(
         path = "/games/by-code/:invite_code",
         method = "get",
@@ -187,15 +187,11 @@ impl FriendarazziApiSpec {
     )]
     async fn game_by_invite_code(
         &self,
-        #[oai(name = "Authorization")] authorization: RequiredBearerAuthorization,
+        real_ip: RealIp,
         invite_code: Path<String>,
-    ) -> TypicalJsonResponse<GameSummary> {
-        let auth = self
-            .auth_context(authorization.0.as_deref())
-            .await
-            .unwrap_or(AuthContext::Anonymous);
+    ) -> TypicalJsonResponse<GameInvitePreview> {
         self.app_api
-            .game_by_invite_code(auth, invite_code.0)
+            .game_by_invite_code(invite_code.0, client_ip_key(real_ip))
             .await
             .into()
     }
@@ -515,53 +511,18 @@ impl FriendarazziApiSpec {
 
     // ------------------------------------------------------------------ konto
 
-    /// Registration step 1: request a confirmation mail for an e-mail address.
+    /// Register in a single step and issue an active session immediately.
     ///
-    /// Returns the same response whether the address is free or already registered.
-    #[oai(path = "/registrierung/start", method = "post", tag = "ApiTag::Konto")]
-    async fn registrierung_starten(
+    /// Creates an unverified account (1-game trial limit) and sends a verification email asynchronously.
+    #[oai(path = "/registrierung", method = "post", tag = "ApiTag::Konto")]
+    async fn registrieren(
         &self,
         real_ip: RealIp,
-        #[oai(name = "User-Agent")] user_agent: Header<Option<String>>,
-        #[oai(name = "Accept-Language")] accept_language: Header<Option<String>>,
-        body: Json<RegistrierungStartRequest>,
-    ) -> UncachedJsonResponse<Ok> {
-        let client_key = client_key(
-            real_ip,
-            user_agent.0.as_deref(),
-            accept_language.0.as_deref(),
-        );
-        UncachedJsonResponse::from(
-            self.app_api
-                .registrierung_starten(body.0, client_key)
-                .await
-                .map(|()| Ok { ok: true }),
-        )
-    }
-
-    /// Complete registration with the token from the confirmation email.
-    ///
-    /// Returns the new session credentials.
-    #[oai(
-        path = "/registrierung/abschluss",
-        method = "post",
-        tag = "ApiTag::Konto"
-    )]
-    async fn registrierung_abschließen(
-        &self,
-        real_ip: RealIp,
-        #[oai(name = "User-Agent")] user_agent: Header<Option<String>>,
-        #[oai(name = "Accept-Language")] accept_language: Header<Option<String>>,
-        body: Json<RegistrierungAbschlussRequest>,
+        body: Json<RegistrierungRequest>,
     ) -> NewSessionResponse {
-        let client_key = client_key(
-            real_ip,
-            user_agent.0.as_deref(),
-            accept_language.0.as_deref(),
-        );
         NewSessionResponse::from(
             self.app_api
-                .registrierung_abschließen(body.0, client_key)
+                .registrieren(body.0, client_ip_key(real_ip))
                 .await
                 .map(|ausgestellt| {
                     jwt::encode_session(ausgestellt, self.app_api.inner_app().signing.as_ref())
@@ -570,28 +531,65 @@ impl FriendarazziApiSpec {
         )
     }
 
+    /// Confirm ownership of an e-mail address using the mailed verification token.
+    ///
+    /// Lifts the unverified 1-game trial limit and enables game-event emails according to preferences.
+    #[oai(
+        path = "/konto/email/bestaetigen",
+        method = "post",
+        tag = "ApiTag::Konto"
+    )]
+    async fn email_bestaetigen(
+        &self,
+        real_ip: RealIp,
+        body: Json<EmailBestaetigenRequest>,
+    ) -> UncachedJsonResponse<Ok> {
+        UncachedJsonResponse::from(
+            self.app_api
+                .email_bestätigen(body.0, client_ip_key(real_ip))
+                .await
+                .map(|()| Ok { ok: true }),
+        )
+    }
+
+    /// Resend the e-mail verification link to the authenticated unverified Benutzer.
+    ///
+    /// Throttled per authenticated user to prevent confirmation mail abuse.
+    #[oai(
+        path = "/konto/email/bestaetigung-erneut",
+        method = "post",
+        tag = "ApiTag::Konto"
+    )]
+    async fn email_bestaetigung_erneut_senden(
+        &self,
+        #[oai(name = "Authorization")] authorization: RequiredBearerAuthorization,
+    ) -> UncachedJsonResponse<Ok> {
+        let auth = self
+            .auth_context(authorization.0.as_deref())
+            .await
+            .unwrap_or(AuthContext::Anonymous);
+        UncachedJsonResponse::from(
+            self.app_api
+                .email_bestätigung_erneut_senden(auth)
+                .await
+                .map(|()| Ok { ok: true }),
+        )
+    }
+
     /// Sign in with e-mail address and password.
     ///
     /// Returns the new session credentials.
     #[oai(path = "/anmeldung", method = "post", tag = "ApiTag::Konto")]
-    async fn anmelden(
-        &self,
-        real_ip: RealIp,
-        #[oai(name = "User-Agent")] user_agent: Header<Option<String>>,
-        #[oai(name = "Accept-Language")] accept_language: Header<Option<String>>,
-        body: Json<AnmeldungRequest>,
-    ) -> NewSessionResponse {
-        let client_key = client_key(
-            real_ip,
-            user_agent.0.as_deref(),
-            accept_language.0.as_deref(),
-        );
-        NewSessionResponse::from(self.app_api.anmelden(body.0, client_key).await.map(
-            |ausgestellt| {
-                jwt::encode_session(ausgestellt, self.app_api.inner_app().signing.as_ref())
-                    .expect("the JOSE header serialises")
-            },
-        ))
+    async fn anmelden(&self, real_ip: RealIp, body: Json<AnmeldungRequest>) -> NewSessionResponse {
+        NewSessionResponse::from(
+            self.app_api
+                .anmelden(body.0, client_ip_key(real_ip))
+                .await
+                .map(|ausgestellt| {
+                    jwt::encode_session(ausgestellt, self.app_api.inner_app().signing.as_ref())
+                        .expect("the JOSE header serialises")
+                }),
+        )
     }
 
     /// Renew the current session.
@@ -601,18 +599,11 @@ impl FriendarazziApiSpec {
     async fn session_erneuern(
         &self,
         real_ip: RealIp,
-        #[oai(name = "User-Agent")] user_agent: Header<Option<String>>,
-        #[oai(name = "Accept-Language")] accept_language: Header<Option<String>>,
         #[oai(name = "__Host-friendarazzi_refresh")] refresh: Cookie<Option<String>>,
     ) -> NewSessionResponse {
-        let client_key = client_key(
-            real_ip,
-            user_agent.0.as_deref(),
-            accept_language.0.as_deref(),
-        );
         let ergebnis = self
             .app_api
-            .session_erneuern(refresh.0.unwrap_or_default(), client_key)
+            .session_erneuern(refresh.0.unwrap_or_default(), client_ip_key(real_ip))
             .await;
         NewSessionResponse::from(ergebnis.map(|ausgestellt| {
             jwt::encode_session(ausgestellt, self.app_api.inner_app().signing.as_ref())
@@ -643,18 +634,11 @@ impl FriendarazziApiSpec {
     async fn passwort_vergessen(
         &self,
         real_ip: RealIp,
-        #[oai(name = "User-Agent")] user_agent: Header<Option<String>>,
-        #[oai(name = "Accept-Language")] accept_language: Header<Option<String>>,
         body: Json<PasswortVergessenRequest>,
     ) -> UncachedJsonResponse<Ok> {
-        let client_key = client_key(
-            real_ip,
-            user_agent.0.as_deref(),
-            accept_language.0.as_deref(),
-        );
         UncachedJsonResponse::from(
             self.app_api
-                .passwort_vergessen(body.0, client_key)
+                .passwort_vergessen(body.0, client_ip_key(real_ip))
                 .await
                 .map(|()| Ok { ok: true }),
         )

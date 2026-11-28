@@ -1,17 +1,21 @@
 "use client";
 
-import { Bell } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Bell, Mail } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { useAuth } from "@/api/auth-provider";
-import { apiErrorMessage } from "@/api/errors";
+import { ApiError, apiErrorMessage } from "@/api/errors";
 import {
   useAuthMutations,
+  useBenutzerQuery,
   useErfolgsmeldung,
   useFriendarazziMutations,
   useNotificationPreferencesQuery,
 } from "@/api/hooks";
+import { friendarazziKeys } from "@/api/query-keys";
+import { useToast } from "@/components/feedback/toast-provider";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,6 +34,9 @@ import { Switch } from "@/components/ui/switch";
 
 export default function OptionsPage() {
   const phase = useAuth();
+  const queryClient = useQueryClient();
+  const benutzer = useBenutzerQuery();
+  const toast = useToast();
   const auth = useAuthMutations();
   const prefs = useNotificationPreferencesQuery();
   const mutations = useFriendarazziMutations();
@@ -37,6 +44,39 @@ export default function OptionsPage() {
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [password, setPassword] = useState("");
+
+  function resendVerification() {
+    auth.resendVerificationEmail.mutate(undefined, {
+      onSuccess: () => {
+        toast.success(
+          "options-resend-verification",
+          "Bestätigungs-Mail erneut gesendet – schau in dein Postfach.",
+        );
+      },
+      onError: (err) => {
+        if (err instanceof ApiError && err.status === 409) {
+          void queryClient.invalidateQueries({
+            queryKey: friendarazziKeys.benutzer(),
+          });
+          toast.success(
+            "options-resend-verification-done",
+            "Deine E-Mail-Adresse ist bereits bestätigt.",
+          );
+          return;
+        }
+        toast.error(
+          "options-resend-verification-err",
+          apiErrorMessage(err, {
+            tooManyRequests:
+              "Du hast gerade zu viele Bestätigungs-Mails angefordert. Bitte warte bis zu einer Stunde und versuche es erneut.",
+            fallback:
+              "Konnte gerade keine neue Bestätigungs-Mail senden. Bitte versuche es gleich erneut.",
+          }) ??
+            "Konnte gerade keine neue Bestätigungs-Mail senden. Bitte versuche es gleich erneut.",
+        );
+      },
+    });
+  }
 
   useEffect(() => {
     if (phase.status === "anonymous") router.replace("/anmeldung");
@@ -138,6 +178,35 @@ export default function OptionsPage() {
                 <h2 className="font-mono text-xs font-bold tracking-wider text-secondary uppercase">
                   E-Mail-Benachrichtigungen
                 </h2>
+                {benutzer.data && !benutzer.data.emailVerified ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-sm border-2 border-strong bg-primary-subtle p-3">
+                    <p className="flex items-start gap-2 text-xs font-medium text-ink">
+                      <Mail
+                        className="mt-0.5 size-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        E-Mail-Benachrichtigungen sind pausiert, bis du deine
+                        Adresse (
+                        <span className="font-mono font-bold">
+                          {benutzer.data.eMailAdresse}
+                        </span>
+                        ) bestätigt hast.
+                      </span>
+                    </p>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={auth.resendVerificationEmail.isPending}
+                      onClick={resendVerification}
+                    >
+                      {auth.resendVerificationEmail.isPending
+                        ? "Wird gesendet …"
+                        : "Bestätigungs-Mail senden"}
+                    </Button>
+                  </div>
+                ) : null}
 
                 <div className="flex items-center justify-between gap-4 py-1.5">
                   <div className="space-y-0.5">

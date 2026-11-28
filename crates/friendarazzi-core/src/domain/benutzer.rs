@@ -9,6 +9,7 @@ use crate::{
     ResultReport,
     domain::{
         BenachrichtigungArt, BenachrichtigungsEinstellungen, EmailAdresse, NonEmptyString,
+        konto::KontoId,
         media::{MediaProcessingError, decode_image_within_limit, encode_webp, resize_square},
     },
 };
@@ -16,6 +17,10 @@ use crate::{
 const CONSTRUCTING: &str = "while constructing benutzer";
 const AVATAR_EDGE: u32 = 400;
 const MAX_AVATAR_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum display name length in Unicode scalar values.
+pub const MAX_DISPLAY_NAME_CHARS: usize = 60;
+/// Lifetime game count allowed before a Benutzer has any verified authentication method.
+pub const UNVERIFIED_LIFETIME_GAME_LIMIT: usize = 1;
 
 /// Ordered rank tiers unlocked by cumulative Gold Medals.
 pub const RANK_TIERS: &[(u32, &str)] = &[
@@ -34,10 +39,20 @@ pub struct BenutzerId(pub Uuid);
 pub enum ProfileError {
     #[error("Profilangabe darf nicht leer sein")]
     EmptyField,
+    #[error("Der Anzeigename darf höchstens {MAX_DISPLAY_NAME_CHARS} Zeichen lang sein")]
+    DisplayNameTooLong,
     #[error("Dieser Titel wurde noch nicht freigeschaltet")]
     TitleLocked,
     #[error("ungültige Avatar-Bilddatei")]
     InvalidAvatar,
+}
+
+/// Ensure a display name fits within [`MAX_DISPLAY_NAME_CHARS`].
+pub fn validate_display_name(name: &NonEmptyString) -> Result<(), ProfileError> {
+    if name.as_str().chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(ProfileError::DisplayNameTooLong);
+    }
+    Ok(())
 }
 
 /// Creation input: everything of a Benutzer except its identity.
@@ -80,9 +95,6 @@ impl NeuerBenutzer {
 }
 
 /// The logical identity and player profile the product knows: one person's account.
-///
-/// Created only by a completed registration (SPEC-konto rule 3), so there is no
-/// unconfirmed state to represent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Benutzer {
     id: BenutzerId,
@@ -92,6 +104,7 @@ pub struct Benutzer {
     gold_medal_count: u32,
     equipped_title: Option<String>,
     notification_preferences: BenachrichtigungsEinstellungen,
+    konto_id: Option<KontoId>,
     registered_at: DateTime<Utc>,
 }
 
@@ -106,6 +119,7 @@ impl Benutzer {
             gold_medal_count: 0,
             equipped_title: None,
             notification_preferences: BenachrichtigungsEinstellungen::standard(neu.registered_at),
+            konto_id: None,
             registered_at: neu.registered_at,
         }
     }
@@ -120,6 +134,7 @@ impl Benutzer {
         gold_medal_count: u32,
         equipped_title: Option<String>,
         notification_preferences: BenachrichtigungsEinstellungen,
+        konto_id: Option<KontoId>,
         registered_at: DateTime<Utc>,
     ) -> ResultReport<Self, ProfileError> {
         let display_name = NonEmptyString::neu(display_name)
@@ -133,6 +148,7 @@ impl Benutzer {
             gold_medal_count,
             equipped_title,
             notification_preferences,
+            konto_id,
             registered_at,
         })
     }
@@ -165,6 +181,18 @@ impl Benutzer {
         self.notification_preferences
     }
 
+    pub fn konto_id(&self) -> Option<KontoId> {
+        self.konto_id
+    }
+
+    pub fn attach_konto(&mut self, konto_id: KontoId) {
+        self.konto_id = Some(konto_id);
+    }
+
+    pub fn detach_konto(&mut self) {
+        self.konto_id = None;
+    }
+
     pub fn set_default_watch_games(&mut self, active: bool, now: DateTime<Utc>) {
         self.notification_preferences
             .setze_standard_spiel_beobachten(active, now);
@@ -185,8 +213,16 @@ impl Benutzer {
             .aktiv()
     }
 
-    pub fn allows_email(&self, art: BenachrichtigungArt) -> bool {
-        self.notification_preferences.email_erlaubt(art)
+    pub fn allows_email(&self, art: BenachrichtigungArt, is_verified: bool) -> bool {
+        is_verified && self.notification_preferences.email_erlaubt(art)
+    }
+
+    pub fn can_participate_in_additional_game(
+        &self,
+        existing_game_count: usize,
+        is_verified: bool,
+    ) -> bool {
+        is_verified || existing_game_count < UNVERIFIED_LIFETIME_GAME_LIMIT
     }
 
     pub fn registered_at(&self) -> DateTime<Utc> {
@@ -218,6 +254,7 @@ impl Benutzer {
         display_name: NonEmptyString,
         equipped_title: Option<NonEmptyString>,
     ) -> ResultReport<(), ProfileError> {
+        validate_display_name(&display_name).map_err(Report::new)?;
         let normalized_title = match equipped_title {
             Some(title) => {
                 let unlocked = self.unlocked_titles();
@@ -251,7 +288,14 @@ impl Benutzer {
 }
 
 fn default_display_name_from_email(email: &EmailAdresse) -> NonEmptyString {
-    let local = email.as_ref().split('@').next().unwrap_or("Spieler");
+    let local: String = email
+        .as_ref()
+        .split('@')
+        .next()
+        .unwrap_or("Spieler")
+        .chars()
+        .take(MAX_DISPLAY_NAME_CHARS)
+        .collect();
     NonEmptyString::neu(local)
         .unwrap_or_else(|_| NonEmptyString::neu("Spieler").expect("non-empty"))
 }
@@ -282,6 +326,31 @@ mod tests {
         assert_eq!(benutzer.display_name().as_str(), "anna");
         assert_eq!(benutzer.email_address().as_ref(), "anna@example.at");
         assert_eq!(benutzer.registered_at(), jetzt());
+        assert_eq!(benutzer.konto_id(), None);
+    }
+
+    #[test_log::test]
+    fn display_name_length_is_capped_and_email_prefix_truncates() {
+        let too_long = NonEmptyString::neu("a".repeat(MAX_DISPLAY_NAME_CHARS + 1)).unwrap();
+        assert!(matches!(
+            validate_display_name(&too_long),
+            Err(ProfileError::DisplayNameTooLong)
+        ));
+
+        let mut user = Benutzer::neu(
+            BenutzerId(Uuid::nil()),
+            NeuerBenutzer::registrierung(email(&format!("{}@example.at", "x".repeat(64))), jetzt()),
+        );
+        assert_eq!(
+            user.display_name().as_str().chars().count(),
+            MAX_DISPLAY_NAME_CHARS
+        );
+        assert!(matches!(
+            user.update_details(too_long, None)
+                .unwrap_err()
+                .current_context(),
+            ProfileError::DisplayNameTooLong
+        ));
     }
 
     #[test_log::test]
@@ -345,7 +414,8 @@ mod tests {
             NonEmptyString::neu("Anna").unwrap(),
             jetzt(),
         );
-        let original = Benutzer::neu(BenutzerId(Uuid::nil()), neu);
+        let mut original = Benutzer::neu(BenutzerId(Uuid::nil()), neu);
+        original.attach_konto(KontoId(Uuid::from_u128(42)));
         let geladen = Benutzer::from_parts(
             original.id(),
             original.email_address().clone(),
@@ -354,9 +424,23 @@ mod tests {
             original.gold_medal_count(),
             original.equipped_title().map(str::to_owned),
             original.notification_preferences(),
+            original.konto_id(),
             original.registered_at(),
         )
         .unwrap();
         assert_eq!(original, geladen);
+    }
+
+    #[test_log::test]
+    fn unverified_status_gates_game_emails_and_additional_games() {
+        let benutzer = Benutzer::neu(
+            BenutzerId(Uuid::nil()),
+            NeuerBenutzer::registrierung(email("unver@example.at"), jetzt()),
+        );
+        assert!(!benutzer.allows_email(BenachrichtigungArt::SpielGestartet, false));
+        assert!(benutzer.allows_email(BenachrichtigungArt::SpielGestartet, true));
+        assert!(benutzer.can_participate_in_additional_game(0, false));
+        assert!(!benutzer.can_participate_in_additional_game(1, false));
+        assert!(benutzer.can_participate_in_additional_game(5, true));
     }
 }

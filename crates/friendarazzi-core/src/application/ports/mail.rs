@@ -46,7 +46,9 @@ impl MailArt {
     fn primary_url(&self, frontend_basis_url: &str) -> String {
         let base = frontend_basis_url.trim_end_matches('/');
         match self {
-            Self::EmailBestätigung { token } => format!("{base}/registrierung?token={token}"),
+            Self::EmailBestätigung { token } => {
+                format!("{base}/registrierung/bestaetigen?token={token}")
+            }
             Self::PasswortWiederherstellung { token } => format!("{base}/passwort?token={token}"),
             Self::SpielGestartet { game_id, .. } | Self::SpielBeendet { game_id, .. } => {
                 format!("{base}/games?id={}", game_id.0)
@@ -213,7 +215,9 @@ impl Mail {
         match &self.art {
             MailArt::EmailBestätigung { .. } => format!(
                 "Hallo,\n\n\
-                 bitte bestätige deine E-Mail-Adresse für Friendarazzi:\n\n\
+                 dein Konto ist bereits aktiv und du kannst direkt dein erstes Spiel starten.\n\
+                 Bitte bestätige deine E-Mail-Adresse, um unbegrenzt viele Spiele und \
+                 E-Mail-Benachrichtigungen freizuschalten:\n\n\
                  {link}\n\n\
                  Der Link ist 24 Stunden gültig und kann nur einmal verwendet werden.\n\
                  Wenn du dich nicht registriert hast, ignoriere diese Mail.\n"
@@ -283,7 +287,9 @@ impl Mail {
                     "#ffe600",
                     "Willkommen bei Friendarazzi!".to_owned(),
                     "<p style=\"margin:0 0 16px;font-size:16px;line-height:1.55;color:#0d0d0d;\">\
-                     Bitte bestätige deine E-Mail-Adresse, um dein Konto zu aktivieren und loszuspielen.\
+                     Dein Konto ist bereits aktiv und du kannst sofort dein erstes Spiel starten. \
+                     Bestätige deine E-Mail-Adresse, um unbegrenzt viele Spiele und \
+                     E-Mail-Benachrichtigungen freizuschalten.\
                      </p>".to_owned(),
                     "E-Mail-Adresse bestätigen",
                     "Der Link ist 24 Stunden gültig und kann nur einmal verwendet werden. Wenn du dich nicht registriert hast, kannst du diese Nachricht ignorieren.".to_owned(),
@@ -598,11 +604,11 @@ mod tests {
         let mail = Mail::email_bestätigung(adresse(), "abc");
         assert!(
             mail.text("http://localhost:3000")
-                .contains("http://localhost:3000/registrierung?token=abc")
+                .contains("http://localhost:3000/registrierung/bestaetigen?token=abc")
         );
         assert!(
             mail.html("http://localhost:3000")
-                .contains("http://localhost:3000/registrierung?token=abc")
+                .contains("http://localhost:3000/registrierung/bestaetigen?token=abc")
         );
 
         let mail = Mail::passwort_wiederherstellung(adresse(), "xyz");
@@ -617,7 +623,7 @@ mod tests {
         let mail = Mail::email_bestätigung(adresse(), "abc");
         assert!(
             mail.text("https://friendarazzi.app/")
-                .contains("https://friendarazzi.app/registrierung?token=abc")
+                .contains("https://friendarazzi.app/registrierung/bestaetigen?token=abc")
         );
     }
 

@@ -688,23 +688,23 @@ async fn register_via_mailpit(
     harness: &E2eHarness,
     email: &str,
 ) -> (String, String, mailpit::MailpitNachricht) {
-    let (st, _) = harness
-        .client
-        .post_json("/api/registrierung/start", json!({ "eMailAdresse": email }))
-        .await;
-    assert_eq!(st, StatusCode::OK);
-
-    let msg = mailpit::letzte_nachricht_an(email).await;
-    let token = mailpit::token_aus(&msg.text);
     let (st, body, _) = harness
         .client
         .post_json_cookie(
-            "/api/registrierung/abschluss",
-            json!({ "token": token, "passwort": PASSWORT }),
+            "/api/registrierung",
+            json!({ "eMailAdresse": email, "passwort": PASSWORT }),
             None,
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{body}");
+
+    let msg = mailpit::letzte_nachricht_an(email).await;
+    let token = mailpit::token_aus(&msg.text);
+    let (st, _) = harness
+        .client
+        .post_json("/api/konto/email/bestaetigen", json!({ "token": token }))
+        .await;
+    assert_eq!(st, StatusCode::OK);
 
     let access = body["accessToken"].as_str().unwrap().to_owned();
     let (st, benutzer) = harness.client.get_json_auth("/api/benutzer", &access).await;
@@ -722,16 +722,12 @@ async fn e2e_mailpit_delivers_html_and_text_emails_across_registration_and_notif
     let (t_alice, _id_alice, reg_alice) =
         register_via_mailpit(&harness, "mp-alice@example.at").await;
     assert_eq!(reg_alice.subject, "Bestätige deine E-Mail-Adresse");
-    assert!(
-        reg_alice
-            .text
-            .contains(&format!("{FRONTEND_BASIS_URL}/registrierung?token="))
-    );
-    assert!(
-        reg_alice
-            .html
-            .contains(&format!("{FRONTEND_BASIS_URL}/registrierung?token="))
-    );
+    assert!(reg_alice.text.contains(&format!(
+        "{FRONTEND_BASIS_URL}/registrierung/bestaetigen?token="
+    )));
+    assert!(reg_alice.html.contains(&format!(
+        "{FRONTEND_BASIS_URL}/registrierung/bestaetigen?token="
+    )));
     assert_html_has_website_brand_header_and_no_embedded_img(&reg_alice.html);
     assert!(
         reg_alice

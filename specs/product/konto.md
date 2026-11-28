@@ -24,11 +24,7 @@ product's data model, so this spec separates the two from the start.
 
 ## Outcome
 
-A person registers with an email address and a password, confirms that the address is reachable, and
-from then on logs in and out, recovers a forgotten password, and deletes the account without help.
-Registration is started by the address itself: the app only creates the `Benutzer` once the mailed
-confirmation link has been opened, so an address that nobody can receive mail at never becomes an
-account.
+A person registers in a single step with an email address, a password, and an optional display name: the app immediately creates the `Benutzer` and an unverified `Konto` (`verified_at = NULL`, referenced via `benutzer.konto_id`), opens an active `Session`, and dispatches an async confirmation link to `/registrierung/bestaetigen?token=...`. Until a credential of the `Benutzer` is verified, the player can create or join **at most one game** (further create/join attempts are refused with `403` until confirmed) and receives in-app notifications without outbound game-event emails. Once verified via the confirmation link, a throttled resend, or a completed password reset, the 1-game limit lifts permanently. Duplicate registration emails return an explicit `409 Conflict`.
 
 Authority inside an `Anlage` — as `Administrator` or `Mitarbeiter` — is an `AnlageVerwaltung` granted by
 someone inside that `Anlage`, and it changes what the person may do there, never who they are. A
@@ -89,8 +85,7 @@ carried on the `Benutzer`; everything else is an `AnlageVerwaltung` inside one `
 
 **In scope**
 
-- Registration in two steps: address first, then `Passwort`, gated by the mailed confirmation link.
-- `E-Mail-Adresse-Bestätigung`.
+- Single-step registration (`email`, `Passwort`, optional `displayName`) with immediate `Session`, explicit duplicate-email conflict (`409`), async `E-Mail-Adresse-Bestätigung`, throttled resend, and a 1-game limit until verified (see [ADR-0006](../decisions/0006-single-step-signup-and-unverified-trial.md)).
 - Login, logout, and session renewal.
 - Password reset for a forgotten `Passwort` (email link).
 - Self-service deletion of the own `Benutzer`.
@@ -161,23 +156,19 @@ Rules:
    authenticate it; in MVP there is exactly one `Konto` per `Benutzer`, created together with it.
 2. A `Konto` is identified by its normalized `E-Mail-Adresse`, which is unique across all `Konto`. A
    `Passwort` has at least 8 characters; no composition rules and no periodic rotation.
-3. A `Benutzer` is created only by a completed registration: an accepted `E-Mail-Adresse-Bestätigung`
-   token plus a valid `Passwort` (journey 2). Registering does not create anything before that step,
-   so at no point does an unconfirmed `Benutzer` or `Konto` exist. The successful step-2 request logs
-   the `Benutzer` in and starts the first `Anmelde-Sitzung`.
-4. Registration discloses nothing about which addresses are already registered. Step 1 answers
-   identically — same status, same body, same timing envelope — whether the address is free or
-   already belongs to a `Konto`. A free address receives a confirmation mail; a taken one receives
-   nothing, and its owner is not mailed either. Step 2 with a token that was never issued, or was
-   issued for an address that gained a `Konto` in the meantime, fails with 400 and creates nothing.
-   Because the address is confirmed before the `Passwort` is set, no `Benutzer` ever exists whose
-   address is unreachable, and there is no "already taken" error at registration at all. Login and
-   `Passwort-Wiederherstellung` stay equally silent about existence.
-5. Throttles are scoped per client (IP plus client fingerprint), never per `E-Mail-Adresse`: there
-   is no address lockout, so nobody can lock an owner out by guessing their address (Q-16 resolved).
+3. A `Benutzer` and its unverified `Konto` (`verified_at = NULL`) are created immediately in
+   single-step registration (email, password, optional display name; see ADR-0006). Registration
+   logs the `Benutzer` in immediately, starts its first `Anmelde-Sitzung`, and mails a single-use
+   `E-Mail-Adresse-Bestätigung` link (`/registrierung/bestaetigen?token=...`). Until verified, the
+   `Benutzer` may create or join at most one game lifetime and receives no game-event emails.
+4. Registration explicitly returns `409 Conflict` when the normalized `E-Mail-Adresse` is already
+   registered (deliberate UX trade-off; ADR-0006). Login and `Passwort-Wiederherstellung` stay
+   silent about account existence.
+5. Throttles are scoped per IP on unauthenticated routes (never spoofable `User-Agent`/`Accept-Language` headers, and never per `E-Mail-Adresse`: there is no address lockout) and per `BenutzerId` on authenticated resend routes (Q-16 resolved).
    Fixed thresholds (Q-4; configurability tracked in issue #26): 20 failed logins per 15 minutes,
-   5 step-1 registrations per hour, 5 step-2 `Passwort` submissions per hour, 5 recovery requests per
-   hour, 5 renewal attempts per hour. Exceeding a throttle fails with 429 until the window passes. A
+   20 registrations per hour per IP, 20 confirmation submissions per hour per IP, 3 confirmation
+   resends per hour per user, 60 invite previews per 15 minutes per IP, 5 recovery requests per hour,
+   and 5 renewal attempts per hour. Exceeding a throttle fails with 429 until the window passes. A
    successful login resets that client's failure counter.
 6. A `Benutzer` may hold several `Anmelde-Sitzungen` (multiple devices). Logout ends the current
    `Anmelde-Sitzung` by revoking its refresh token. A completed `Passwort-Wiederherstellung` or a
@@ -215,12 +206,13 @@ Rules:
     token only and log the user out on reload. A cross-origin renewal sets the cookie again on every
     rotation, and the API answers renewal with credentials allowed for configured origins only.
 13. An `E-Mail-Adresse-Bestätigung` token is single-use, bound to one requested address, and expires
-    24 hours after it was sent. A second use fails with 400. Requesting a new one invalidates the
-    previous token and is throttled per client (rule 5).
-14. Address possession is the gate for everything that writes: a `Benutzer` exists only with a
-    confirmed address (rule 3), so no rule here needs to define what an unconfirmed one may do. A
-    `AnlageVerwaltung` may only be granted to an existing `Benutzer`, which is therefore always confirmed
-    (Q-18 resolved).
+    24 hours after it was sent. Spending it deletes the row; a second or concurrent use fails with
+    400. Requesting a new one keeps existing links valid until delivery succeeds, then removes older
+    rows, and is throttled per authenticated user (rule 5). Completing a `Passwort-Wiederherstellung`
+    also marks the `Konto` verified and removes open confirmation tokens.
+14. Verification lives on `Konto.verified_at` (fail-closed default `NULL`). A `Benutzer` is
+    verified when at least one associated credential (`Konto`) is verified; an unverified `Benutzer`
+    may create or join at most one game lifetime before confirming its address (see ADR-0006).
 15. Every API request presenting a `Zugriffs-Token` checks the token against the server: the
     signature must verify against the public key stored **on its own `Anmelde-Sitzung` row**, and that
     session must not be revoked. Both facts are database rows, not clocks: the session row carries

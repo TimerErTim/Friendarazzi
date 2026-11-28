@@ -18,12 +18,12 @@ use crate::{
             SigningKeypair,
         },
     },
-    ports::{ClientKey, RepositoryError, ThrottleAction},
+    ports::{RepositoryError, ThrottleAction, ThrottleKey},
     service::{SessionAusgestellt, UseCase},
     uow::UnitOfWork,
 };
 
-use super::claims_for_session;
+use super::{claims_for_session, is_user_verified};
 
 /// Every way `Erneuerung` may refuse.
 #[derive(Debug, thiserror::Error)]
@@ -49,18 +49,18 @@ pub enum ErneuerungFehler {
 #[derive(Debug, Clone)]
 pub struct Erneuerung {
     pub refresh_token: RefreshToken,
-    pub client_key: ClientKey,
+    pub throttle_key: ThrottleKey,
 }
 
 #[async_trait]
 impl UseCase<SessionAusgestellt> for Erneuerung {
     type Error = Report<ErneuerungFehler>;
 
-    #[instrument(skip_all, fields(client_ip = %self.client_key.ip), err(Debug))]
+    #[instrument(skip_all, fields(throttle_key = %self.throttle_key), err(Debug))]
     async fn perform(self, ctx: ExecutionContext<'_>) -> Result<SessionAusgestellt, Self::Error> {
         let jetzt = ctx.clock().now();
         ctx.throttle()
-            .check(&self.client_key, ThrottleAction::Erneuerung, jetzt)
+            .check(&self.throttle_key, ThrottleAction::Erneuerung, jetzt)
             .await
             .change_context(ErneuerungFehler::Gedrosselt)?;
 
@@ -130,9 +130,14 @@ impl UseCase<SessionAusgestellt> for Erneuerung {
                 .await
                 .change_context(ErneuerungFehler::SessionSpeichern)?;
 
+            let email_verified = is_user_verified(&uow, &benutzer)
+                .await
+                .change_context(ErneuerungFehler::BenutzerLaden)?;
+
             Ok(Erneuerungsausgang::Ok(Box::new(SessionAusgestellt {
                 session_id: folge.id(),
                 benutzer: benutzer.into_data(),
+                email_verified,
                 refresh_token: folge_refresh,
                 claims: claims_for_session(&ctx, benutzer_id, folge.id(), jetzt),
             })))
@@ -158,7 +163,7 @@ impl UseCase<SessionAusgestellt> for Erneuerung {
         if ungültig {
             if let Err(fehler) = ctx
                 .throttle()
-                .increment(&self.client_key, ThrottleAction::Erneuerung, jetzt)
+                .increment(&self.throttle_key, ThrottleAction::Erneuerung, jetzt)
                 .await
             {
                 tracing::warn!(fehler = %fehler, "der Erneuerungsversuch konnte nicht gezählt werden");

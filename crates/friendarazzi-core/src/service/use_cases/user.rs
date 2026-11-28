@@ -74,7 +74,7 @@ impl UseCase<()> for BenutzerLöschen {
         let ergebnis = async {
             // The row is loaded first: `delete` takes the aggregate as it was read, so a
             // Benutzer changed since then is a conflict rather than a vanished record.
-            let benutzer = uow
+            let mut benutzer = uow
                 .benutzer()
                 .find_by_id(benutzer_id)
                 .await
@@ -103,17 +103,27 @@ impl UseCase<()> for BenutzerLöschen {
                 return Err(Report::new(BenutzerLöschenFehler::PasswortFalsch));
             }
 
+            if benutzer.konto_id().is_some() {
+                benutzer.detach_konto();
+                uow.benutzer()
+                    .update(&mut benutzer)
+                    .await
+                    .map_err(IntoReport::into_report)
+                    .change_context(BenutzerLöschenFehler::BenutzerLöschen)?;
+            }
+
+            uow.bestätigungen()
+                .delete_by_email(benutzer.email_address())
+                .await
+                .map_err(IntoReport::into_report)
+                .change_context(BenutzerLöschenFehler::BestätigungLöschen)?;
+
             for konto in konten {
                 uow.wiederherstellungen()
                     .delete_by_konto(konto.id())
                     .await
                     .map_err(IntoReport::into_report)
                     .change_context(BenutzerLöschenFehler::WiederherstellungLöschen)?;
-                uow.bestätigungen()
-                    .delete_by_email(benutzer.email_address())
-                    .await
-                    .map_err(IntoReport::into_report)
-                    .change_context(BenutzerLöschenFehler::BestätigungLöschen)?;
                 // Delete the Konto explicitly rather than relying on a foreign-key
                 // cascade: every adapter must free the address the same way, and a fake
                 // has no `ON DELETE CASCADE`. The row goes in as loaded, so a Konto that

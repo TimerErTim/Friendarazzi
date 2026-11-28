@@ -190,11 +190,16 @@ async fn create_seed_users(
             .change_context(SeedError)?;
 
         let hashed = hash_password(&password).change_context(SeedError)?;
-        uow.konten()
-            .create(NeuesKonto::neu(user.id(), hashed, registered_at))
+        let konto = uow
+            .konten()
+            .create(
+                NeuesKonto::neu(user.id(), hashed, registered_at)
+                    .with_verified_at(Some(registered_at)),
+            )
             .await
             .map_err(IntoReport::into_report)
             .change_context(SeedError)?;
+        user.attach_konto(konto.id());
 
         let avatar_png = render_quadrant_png(128, 128, spec.palette);
         let avatar_webp = Benutzer::process_avatar_photo(&avatar_png).change_context(SeedError)?;
@@ -773,7 +778,7 @@ mod tests {
     use friendarazzi_core::{
         adapters::{InMemorySigning, InMemoryThrottle, NullMailSender},
         application::IdentityProviderConfiguration,
-        ports::{ClientKey, ObjectStore},
+        ports::{ObjectStore, ThrottleKey},
         service::Anmeldung,
     };
     use friendarazzi_filesystemstore::FileSystemObjectStore;
@@ -818,7 +823,7 @@ mod tests {
                 Anmeldung {
                     email: EmailAdresse::normalisiert(ANCHOR_USER_EMAIL).unwrap(),
                     passwort: KlartextPasswort::neu(DEV_PASSWORD).unwrap(),
-                    client_key: ClientKey::new("127.0.0.1".parse::<IpAddr>().unwrap(), "seed-test"),
+                    throttle_key: ThrottleKey::ip("127.0.0.1".parse::<IpAddr>().unwrap()),
                 },
             )
             .await

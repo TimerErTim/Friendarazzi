@@ -29,7 +29,9 @@ export function apiErrorMessage(
   error: unknown,
   messages: {
     unauthorized?: string;
+    forbidden?: string;
     badRequest?: string;
+    conflict?: string;
     tooManyRequests?: string;
     fallback: string;
   },
@@ -37,6 +39,7 @@ export function apiErrorMessage(
   if (!error) return null;
 
   if (error instanceof ApiError) {
+    if (error.status === 409 && messages.conflict) return messages.conflict;
     const message = error.structured?.message?.trim();
     const genericMessage =
       message?.toLocaleLowerCase("de-DE") === "die anfrage ist ungültig" ||
@@ -51,6 +54,7 @@ export function apiErrorMessage(
     }
     if (error.status === 401 && messages.unauthorized)
       return messages.unauthorized;
+    if (error.status === 403 && messages.forbidden) return messages.forbidden;
     if (error.status === 400 && messages.badRequest) return messages.badRequest;
     if (error.status === 429 && messages.tooManyRequests) {
       return messages.tooManyRequests;

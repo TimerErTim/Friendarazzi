@@ -25,6 +25,8 @@ pub struct AuthenticatedBenutzer {
     pub gold_medal_count: u32,
     /// Effective rank title displayed on badges.
     pub effective_title: String,
+    /// Whether the Benutzer has confirmed ownership of its e-mail address.
+    pub email_verified: bool,
 }
 
 /// A known Benutzer.
@@ -49,8 +51,8 @@ impl From<domain::Benutzer> for Benutzer {
     }
 }
 
-impl From<domain::Benutzer> for AuthenticatedBenutzer {
-    fn from(benutzer: domain::Benutzer) -> Self {
+impl AuthenticatedBenutzer {
+    pub fn from_benutzer(benutzer: domain::Benutzer, email_verified: bool) -> Self {
         let effective_title = benutzer.effective_title().to_owned();
         Self {
             id: benutzer.id().0,
@@ -59,6 +61,7 @@ impl From<domain::Benutzer> for AuthenticatedBenutzer {
             avatar_storage_key: benutzer.avatar_storage_key().map(str::to_owned),
             gold_medal_count: benutzer.gold_medal_count(),
             effective_title,
+            email_verified,
         }
     }
 }

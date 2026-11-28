@@ -287,7 +287,7 @@ async fn unsubscribe_token_survives_process_restart_with_fresh_random_signing_ke
             let uow = ctx.enter().await?;
             let user = uow.benutzer().find_by_id(user_id).await?;
             uow.rollback().await?;
-            Ok(user.allows_email(BenachrichtigungArt::SpielGestartet))
+            Ok(user.allows_email(BenachrichtigungArt::SpielGestartet, true))
         })
         .await
         .unwrap();

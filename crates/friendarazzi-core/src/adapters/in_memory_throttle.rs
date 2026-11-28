@@ -17,17 +17,17 @@ use chrono::{DateTime, Utc};
 
 use crate::{
     ResultReport,
-    ports::{ClientKey, Throttle, ThrottleAction, ThrottleError},
+    ports::{Throttle, ThrottleAction, ThrottleError, ThrottleKey},
 };
 
-/// One client's budget for one action.
+/// One caller's budget for one action.
 struct Window {
     start: DateTime<Utc>,
     count: u32,
 }
 
 pub struct InMemoryThrottle {
-    windows: Mutex<HashMap<(ClientKey, &'static str), Window>>,
+    windows: Mutex<HashMap<(ThrottleKey, &'static str), Window>>,
 }
 
 impl InMemoryThrottle {
@@ -48,7 +48,7 @@ impl Default for InMemoryThrottle {
 impl Throttle for InMemoryThrottle {
     async fn check(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: DateTime<Utc>,
     ) -> ResultReport<(), ThrottleError> {
@@ -57,7 +57,7 @@ impl Throttle for InMemoryThrottle {
             .lock()
             .expect("the throttle mutex is not poisoned");
         let entry = windows
-            .entry((client.clone(), action.as_str()))
+            .entry((*key, action.as_str()))
             .or_insert_with(|| Window {
                 start: now,
                 count: 0,
@@ -74,7 +74,7 @@ impl Throttle for InMemoryThrottle {
 
     async fn increment(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: DateTime<Utc>,
     ) -> ResultReport<(), ThrottleError> {
@@ -83,7 +83,7 @@ impl Throttle for InMemoryThrottle {
             .lock()
             .expect("the throttle mutex is not poisoned");
         let entry = windows
-            .entry((client.clone(), action.as_str()))
+            .entry((*key, action.as_str()))
             .or_insert_with(|| Window {
                 start: now,
                 count: 0,
@@ -98,7 +98,7 @@ impl Throttle for InMemoryThrottle {
 
     async fn check_and_increment(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: DateTime<Utc>,
     ) -> ResultReport<(), ThrottleError> {
@@ -107,7 +107,7 @@ impl Throttle for InMemoryThrottle {
             .lock()
             .expect("the throttle mutex is not poisoned");
         let entry = windows
-            .entry((client.clone(), action.as_str()))
+            .entry((*key, action.as_str()))
             .or_insert_with(|| Window {
                 start: now,
                 count: 0,
@@ -125,28 +125,25 @@ impl Throttle for InMemoryThrottle {
 
     async fn reset(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
     ) -> ResultReport<(), ThrottleError> {
         self.windows
             .lock()
             .expect("the throttle mutex is not poisoned")
-            .remove(&(client.clone(), action.as_str()));
+            .remove(&(*key, action.as_str()));
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, Ipv4Addr};
 
     use super::*;
 
-    fn client(fingerprint: &str) -> ClientKey {
-        ClientKey::new(
-            "203.0.113.7".parse::<IpAddr>().expect("static address"),
-            fingerprint,
-        )
+    fn client(last_octet: u8) -> ThrottleKey {
+        ThrottleKey::ip(IpAddr::V4(Ipv4Addr::new(203, 0, 113, last_octet)))
     }
 
     fn now() -> DateTime<Utc> {
@@ -156,7 +153,7 @@ mod tests {
     #[test_log::test(pollster::test)]
     async fn fehlversuche_erschöpfen_das_budget_und_blockieren_weitere_anfragen() {
         let throttle = InMemoryThrottle::new();
-        let client = client("a");
+        let client = client(1);
         let action = ThrottleAction::Erneuerung;
 
         for _ in 0..action.threshold() {
@@ -171,7 +168,7 @@ mod tests {
     #[test_log::test(pollster::test)]
     async fn gültige_anfragen_verbrauchen_das_budget_nicht() {
         let throttle = InMemoryThrottle::new();
-        let client = client("a");
+        let client = client(1);
         let action = ThrottleAction::Erneuerung;
 
         for _ in 0..20 {
@@ -183,8 +180,8 @@ mod tests {
     #[test_log::test(pollster::test)]
     async fn das_budget_wird_genau_einmal_ausgeschöpft() {
         let throttle = InMemoryThrottle::new();
-        let client = client("a");
-        let action = ThrottleAction::RegistrierungStart;
+        let client = client(1);
+        let action = ThrottleAction::Registrierung;
 
         for _ in 0..action.threshold() {
             throttle.increment(&client, action, now()).await.unwrap();
@@ -195,8 +192,8 @@ mod tests {
     #[test_log::test(pollster::test)]
     async fn nach_dem_fenster_ist_das_budget_wieder_frei() {
         let throttle = InMemoryThrottle::new();
-        let client = client("a");
-        let action = ThrottleAction::RegistrierungStart;
+        let client = client(1);
+        let action = ThrottleAction::Registrierung;
 
         for _ in 0..action.threshold() {
             throttle.increment(&client, action, now()).await.unwrap();
@@ -210,18 +207,18 @@ mod tests {
     #[test_log::test(pollster::test)]
     async fn aktionen_und_clients_haben_getrennte_budgets() {
         let throttle = InMemoryThrottle::new();
-        let a = client("a");
-        let b = client("b");
+        let a = client(1);
+        let b = client(2);
 
-        for _ in 0..ThrottleAction::RegistrierungStart.threshold() {
+        for _ in 0..ThrottleAction::Registrierung.threshold() {
             throttle
-                .increment(&a, ThrottleAction::RegistrierungStart, now())
+                .increment(&a, ThrottleAction::Registrierung, now())
                 .await
                 .unwrap();
         }
         assert!(
             throttle
-                .check(&a, ThrottleAction::RegistrierungStart, now())
+                .check(&a, ThrottleAction::Registrierung, now())
                 .await
                 .is_err()
         );
@@ -229,7 +226,7 @@ mod tests {
         // Another client, and another action of the same client, are unaffected.
         assert!(
             throttle
-                .check(&b, ThrottleAction::RegistrierungStart, now())
+                .check(&b, ThrottleAction::Registrierung, now())
                 .await
                 .is_ok()
         );
@@ -244,7 +241,7 @@ mod tests {
     #[test_log::test(pollster::test)]
     async fn zurücksetzen_gibt_das_budget_frei() {
         let throttle = InMemoryThrottle::new();
-        let client = client("a");
+        let client = client(1);
         let action = ThrottleAction::Anmeldung;
 
         for _ in 0..action.threshold() {

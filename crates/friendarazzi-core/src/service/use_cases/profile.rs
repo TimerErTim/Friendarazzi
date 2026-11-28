@@ -68,9 +68,9 @@ impl UseCase<Benutzer> for UpdateProfile {
                 .map_err(|e| {
                     let mapped = match e.current_context() {
                         ProfileError::TitleLocked => ProfileUseCaseError::TitleLocked,
-                        ProfileError::EmptyField | ProfileError::InvalidAvatar => {
-                            ProfileUseCaseError::BadRequest
-                        }
+                        ProfileError::EmptyField
+                        | ProfileError::DisplayNameTooLong
+                        | ProfileError::InvalidAvatar => ProfileUseCaseError::BadRequest,
                     };
                     e.change_context(mapped)
                 })?;

@@ -14,7 +14,10 @@ use crate::{
         PromptSubmissionId, VisibilityMode,
     },
     ports::RepositoryError,
-    service::{GameStarted, UseCase, use_cases::benachrichtigung::load_default_watch_for_user},
+    service::{
+        GameStarted, UseCase,
+        use_cases::{benachrichtigung::load_default_watch_for_user, is_user_verified},
+    },
 };
 
 const MAX_INVITE_CODE_ATTEMPTS: usize = 8;
@@ -25,6 +28,10 @@ pub enum GameUseCaseError {
     Unauthorized,
     #[error("du bist nicht berechtigt, diese Aktion auszuführen")]
     Forbidden,
+    #[error(
+        "Bitte bestätige zuerst deine E-Mail-Adresse, um ein weiteres Spiel zu starten oder einem weiteren Spiel beizutreten"
+    )]
+    EmailVerificationRequired,
     #[error("das Spiel wurde nicht gefunden")]
     NotFound,
     #[error("ungültige Eingabe")]
@@ -98,6 +105,7 @@ impl UseCase<Game> for CreateGame {
             .change_context(GameUseCaseError::Persistence)?;
 
         let result = async {
+            ensure_unverified_game_quota(&uow, host_id).await?;
             let mut invite_code = None;
             for attempt in 1..=MAX_INVITE_CODE_ATTEMPTS {
                 let candidate = {
@@ -196,6 +204,8 @@ impl UseCase<Game> for JoinGame {
             let Game::Lobby(mut lobby) = game.into_data() else {
                 return Err(Report::new(GameUseCaseError::Conflict));
             };
+
+            ensure_unverified_game_quota(&uow, user_id).await?;
 
             let watching = load_default_watch_for_user(&uow, user_id)
                 .await
@@ -601,6 +611,41 @@ enum StartCandidateOutcome {
     Started,
     Rescheduled(DateTime<Utc>),
     Skipped,
+}
+
+async fn ensure_unverified_game_quota(
+    uow: &UnitOfWork<'_>,
+    user_id: BenutzerId,
+) -> Result<(), Report<GameUseCaseError>> {
+    let mut benutzer = match uow.benutzer().find_by_id(user_id).await {
+        Ok(b) => b,
+        Err(err) if matches!(err.current_context(), RepositoryError::NotFound) => {
+            return Err(Report::new(GameUseCaseError::Unauthorized));
+        }
+        Err(err) => return Err(err).change_context(GameUseCaseError::Persistence),
+    };
+    let is_verified = is_user_verified(uow, &benutzer)
+        .await
+        .change_context(GameUseCaseError::Persistence)?;
+    if is_verified {
+        return Ok(());
+    }
+    let existing = uow
+        .games()
+        .find_by_participating_user(user_id)
+        .await
+        .map_err(IntoReport::into_report)
+        .change_context(GameUseCaseError::Persistence)?;
+    if !benutzer.can_participate_in_additional_game(existing.len(), false) {
+        return Err(Report::new(GameUseCaseError::EmailVerificationRequired));
+    }
+    // Bump benutzer._version to serialize concurrent unverified game creation/join across
+    // SQLite, fakes, and MVCC databases.
+    uow.benutzer().update(&mut benutzer).await.map_err(|err| {
+        let mapped = map_update_repo_err(&err);
+        err.change_context(mapped)
+    })?;
+    Ok(())
 }
 
 /// Finalize all `Drafting` games whose countdown (`draft_closes_at <= now`) has expired,

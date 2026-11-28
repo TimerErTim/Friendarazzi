@@ -1,5 +1,10 @@
+use std::time::Duration;
+
 use error_stack::Report;
-use friendarazzi_core::{ThreadSafeError, ports::ObjectStream};
+use friendarazzi_core::{
+    ResultReport, ThreadSafeError, domain::konto::OIDC_AUTH_STATE_LIFETIME, ports::ObjectStream,
+    service::OidcStarted,
+};
 use futures::StreamExt;
 use http::StatusCode;
 use poem::{Body, IntoResponse, Response};
@@ -10,13 +15,40 @@ use poem_openapi::{
     types::ToJSON,
 };
 
-use crate::errors::{HttpStatusMapping, InternalServerError, StructuredError, status_from_report};
+use crate::{
+    errors::{
+        BadGatewayError, HttpStatusMapping, InternalServerError, StructuredError,
+        status_from_report,
+    },
+    http::cookie::{CookieConfig, SameSite, clear_cookie_header, set_cookie_header},
+    schema::OidcAuthorizationRedirect,
+};
 
 mod session;
 pub use session::*;
 
 /// Never store an auth response.
 const NO_STORE: &str = "no-store";
+
+/// Cookie binding an in-flight OIDC state to the browser that started the flow.
+///
+/// `SameSite=None` is required so Apple Sign In's cross-site `form_post` callback carries it.
+pub const OIDC_STATE_COOKIE: &str = "__Host-friendarazzi_oidc_state";
+
+fn oidc_state_cookie_config() -> CookieConfig {
+    CookieConfig {
+        path: Some("/".to_owned()),
+        secure: true,
+        http_only: true,
+        same_site: SameSite::None,
+        max_age: Some(
+            OIDC_AUTH_STATE_LIFETIME
+                .to_std()
+                .unwrap_or_else(|_| Duration::from_secs(600)),
+        ),
+        ..Default::default()
+    }
+}
 
 #[derive(ApiResponse)]
 pub enum TypicalJsonResponse<T: ToJSON> {
@@ -142,6 +174,128 @@ where
             }
             TypicalJsonResponse::InternalError(error) => {
                 Self::InternalError(error, NO_STORE.to_owned())
+            }
+        }
+    }
+}
+
+/// Response returned when starting an OIDC flow (`POST /start`).
+#[derive(ApiResponse)]
+pub enum OidcStartResponse {
+    /// Returns the provider URL while setting the browser-binding state cookie.
+    #[oai(status = 200)]
+    Ok(
+        Json<OidcAuthorizationRedirect>,
+        #[oai(header = "Set-Cookie")] String,
+        #[oai(header = "Cache-Control")] String,
+    ),
+    /// Validation, missing provider, or rate-limit failure.
+    #[oai(status_range = "4XX")]
+    ClientError(
+        StatusCode,
+        Json<StructuredError>,
+        #[oai(header = "Cache-Control")] String,
+    ),
+    /// Upstream OIDC discovery or provider failure.
+    #[oai(status = 502)]
+    BadGateway(
+        PlainText<BadGatewayError>,
+        #[oai(header = "Cache-Control")] String,
+    ),
+    /// Internal server error.
+    #[oai(status = 500)]
+    InternalError(
+        PlainText<InternalServerError>,
+        #[oai(header = "Cache-Control")] String,
+    ),
+}
+
+impl<E: ThreadSafeError + HttpStatusMapping> From<ResultReport<OidcStarted, E>>
+    for OidcStartResponse
+{
+    fn from(result: ResultReport<OidcStarted, E>) -> Self {
+        match result {
+            Ok(started) => Self::Ok(
+                Json(OidcAuthorizationRedirect {
+                    authorization_url: started.authorization_url,
+                }),
+                set_cookie_header(
+                    OIDC_STATE_COOKIE,
+                    &started.binding_token,
+                    oidc_state_cookie_config(),
+                ),
+                NO_STORE.to_owned(),
+            ),
+            Err(error) => {
+                let status = status_from_report(&error);
+                if status == StatusCode::BAD_GATEWAY {
+                    return Self::BadGateway(PlainText(BadGatewayError), NO_STORE.to_owned());
+                }
+                if status.is_server_error() {
+                    return Self::InternalError(
+                        PlainText(InternalServerError),
+                        NO_STORE.to_owned(),
+                    );
+                }
+                Self::ClientError(status, Json(error.into()), NO_STORE.to_owned())
+            }
+        }
+    }
+}
+
+/// Redirect target produced by an OIDC callback handler.
+pub struct OidcCallbackRedirect {
+    pub location: String,
+    pub clear_state_cookie: bool,
+}
+
+/// Redirect response for OIDC callbacks, clearing the state cookie only when state was matched.
+#[derive(ApiResponse)]
+pub enum OidcCallbackRedirectResponse {
+    /// Redirect back to the frontend without caching, clearing the cookie only when appropriate.
+    #[oai(status = 302)]
+    Found(
+        #[oai(header = "Location")] String,
+        #[oai(header = "Set-Cookie")] Option<String>,
+        #[oai(header = "Cache-Control")] String,
+    ),
+    /// Rate-limit or validation client failure (leaves any unrelated state cookie intact).
+    #[oai(status_range = "4XX")]
+    ClientError(
+        StatusCode,
+        Json<StructuredError>,
+        #[oai(header = "Cache-Control")] String,
+    ),
+    /// Internal server error.
+    #[oai(status = 500)]
+    InternalError(
+        PlainText<InternalServerError>,
+        #[oai(header = "Set-Cookie")] String,
+        #[oai(header = "Cache-Control")] String,
+    ),
+}
+
+impl<E: ThreadSafeError + HttpStatusMapping> From<ResultReport<OidcCallbackRedirect, E>>
+    for OidcCallbackRedirectResponse
+{
+    fn from(result: ResultReport<OidcCallbackRedirect, E>) -> Self {
+        let clear = clear_cookie_header(OIDC_STATE_COOKIE, oidc_state_cookie_config());
+        match result {
+            Ok(redirect) => Self::Found(
+                redirect.location,
+                redirect.clear_state_cookie.then_some(clear),
+                NO_STORE.to_owned(),
+            ),
+            Err(error) => {
+                let status = status_from_report(&error);
+                if status.is_server_error() {
+                    return Self::InternalError(
+                        PlainText(InternalServerError),
+                        clear,
+                        NO_STORE.to_owned(),
+                    );
+                }
+                Self::ClientError(status, Json(error.into()), NO_STORE.to_owned())
             }
         }
     }

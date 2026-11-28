@@ -3,9 +3,10 @@ use async_trait::async_trait;
 use crate::application::ResultReport;
 use crate::application::uow::Versioned;
 use crate::domain::konto::{
-    BestätigungId, EmailBestätigung, Konto, KontoId, NeueBestätigung,
-    NeuePasswortWiederherstellung, NeueSession, NeuesKonto, PasswortWiederherstellung,
-    PasswortWiederherstellungId, SecretTokenHash, Session, SessionId,
+    BestätigungId, EmailBestätigung, ExternalIdentity, ExternalIdentityId, Konto, KontoId,
+    NeueBestätigung, NeuePasswortWiederherstellung, NeueSession, NeuesKonto, NewExternalIdentity,
+    NewOidcAuthState, NewOidcExchangeCode, OidcAuthState, OidcExchangeCode, OidcProviderId,
+    PasswortWiederherstellung, PasswortWiederherstellungId, SecretTokenHash, Session, SessionId,
 };
 use crate::domain::{
     Benachrichtigung, BenachrichtigungId, Benutzer, BenutzerId, Board, BoardId, Capture, CaptureId,
@@ -236,4 +237,63 @@ pub trait BenachrichtigungRepository: Send + Sync {
     async fn delete(&self, benachrichtigung: Versioned<Benachrichtigung>) -> RepositoryResult<()>;
 
     async fn delete_by_empfänger(&self, empfänger_id: BenutzerId) -> RepositoryResult<()>;
+}
+
+#[async_trait]
+pub trait ExternalIdentityRepository: Send + Sync {
+    async fn create(
+        &self,
+        identity: NewExternalIdentity,
+    ) -> RepositoryResult<Versioned<ExternalIdentity>>;
+
+    async fn find_by_id(
+        &self,
+        id: ExternalIdentityId,
+    ) -> RepositoryResult<Versioned<ExternalIdentity>>;
+
+    async fn find_by_provider_subject(
+        &self,
+        provider_id: &OidcProviderId,
+        subject: &str,
+    ) -> RepositoryResult<Versioned<ExternalIdentity>>;
+
+    async fn find_by_benutzer(
+        &self,
+        benutzer_id: BenutzerId,
+    ) -> RepositoryResult<Vec<Versioned<ExternalIdentity>>>;
+
+    async fn delete(&self, identity: Versioned<ExternalIdentity>) -> RepositoryResult<()>;
+
+    async fn delete_by_benutzer(&self, benutzer_id: BenutzerId) -> RepositoryResult<()>;
+}
+
+#[async_trait]
+pub trait OidcAuthStateRepository: Send + Sync {
+    async fn create(&self, state: NewOidcAuthState) -> RepositoryResult<Versioned<OidcAuthState>>;
+
+    async fn find_by_state_hash(
+        &self,
+        state_hash: &SecretTokenHash,
+    ) -> RepositoryResult<Versioned<OidcAuthState>>;
+
+    async fn delete(&self, state: Versioned<OidcAuthState>) -> RepositoryResult<()>;
+
+    async fn delete_by_benutzer(&self, benutzer_id: BenutzerId) -> RepositoryResult<()>;
+}
+
+#[async_trait]
+pub trait OidcExchangeCodeRepository: Send + Sync {
+    async fn create(
+        &self,
+        code: NewOidcExchangeCode,
+    ) -> RepositoryResult<Versioned<OidcExchangeCode>>;
+
+    async fn find_by_code_hash(
+        &self,
+        code_hash: &SecretTokenHash,
+    ) -> RepositoryResult<Versioned<OidcExchangeCode>>;
+
+    async fn delete(&self, code: Versioned<OidcExchangeCode>) -> RepositoryResult<()>;
+
+    async fn delete_by_benutzer(&self, benutzer_id: BenutzerId) -> RepositoryResult<()>;
 }

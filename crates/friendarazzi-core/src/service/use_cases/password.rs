@@ -12,13 +12,15 @@ use crate::{
     application::ExecutionContext,
     domain::{
         EmailAdresse,
-        konto::{KlartextPasswort, NeuePasswortWiederherstellung, SecretToken, hash_password},
+        konto::{
+            KlartextPasswort, NeuePasswortWiederherstellung, NeuesKonto, SecretToken, hash_password,
+        },
     },
     ports::{Mail, RepositoryError, ThrottleAction, ThrottleKey},
     service::UseCase,
 };
 
-use super::revoke_all_sessions;
+use super::{is_user_verified, revoke_all_sessions};
 
 /// Every way `PasswortVergessen` may refuse.
 #[derive(Debug, thiserror::Error)]
@@ -283,5 +285,111 @@ impl UseCase<()> for PasswortWiederherstellen {
             PasswortWiederherstellenFehler::WiederherstellungLaden,
         )
         .await
+    }
+}
+
+/// Every way `PasswortErstmaligSetzen` may refuse.
+#[derive(Debug, thiserror::Error)]
+pub enum PasswortErstmaligSetzenFehler {
+    #[error("die Anfrage ist ungültig")]
+    UngültigeAnfrage,
+    #[error("für diese Aktion ist eine Anmeldung erforderlich")]
+    NichtAngemeldet,
+    #[error("es ist bereits ein Passwort hinterlegt")]
+    PasswortBereitsVorhanden,
+    #[error("das Passwort konnte nicht gespeichert werden")]
+    PasswortSetzen,
+    #[error("das Konto konnte nicht geladen werden")]
+    KontoLaden,
+    #[error("das Konto konnte nicht gespeichert werden")]
+    KontoSpeichern,
+}
+
+/// Set an initial Passwort on a passwordless (OIDC-created) Benutzer.
+#[derive(Debug)]
+pub struct PasswortErstmaligSetzen {
+    pub neues_passwort: KlartextPasswort,
+}
+
+#[async_trait]
+impl UseCase<()> for PasswortErstmaligSetzen {
+    type Error = Report<PasswortErstmaligSetzenFehler>;
+
+    #[instrument(skip_all, err(Debug))]
+    async fn perform(self, ctx: ExecutionContext<'_>) -> Result<(), Self::Error> {
+        let now = ctx.clock().now();
+        let (benutzer_id, _) = ctx
+            .auth()
+            .require_authenticated()
+            .change_context(PasswortErstmaligSetzenFehler::NichtAngemeldet)?;
+
+        let password_hash = hash_password(&self.neues_passwort)
+            .change_context(PasswortErstmaligSetzenFehler::PasswortSetzen)?;
+
+        let uow = ctx
+            .enter()
+            .await
+            .change_context(PasswortErstmaligSetzenFehler::KontoLaden)?;
+
+        let ergebnis = async {
+            let mut benutzer = uow
+                .benutzer()
+                .find_by_id(benutzer_id)
+                .await
+                .map_err(IntoReport::into_report)
+                .change_context(PasswortErstmaligSetzenFehler::KontoLaden)?;
+            let konten = uow
+                .konten()
+                .find_by_benutzer(benutzer_id)
+                .await
+                .map_err(IntoReport::into_report)
+                .change_context(PasswortErstmaligSetzenFehler::KontoLaden)?;
+            if !konten.is_empty() {
+                return Err(Report::new(
+                    PasswortErstmaligSetzenFehler::PasswortBereitsVorhanden,
+                ));
+            }
+            let verified = is_user_verified(&uow, &benutzer)
+                .await
+                .change_context(PasswortErstmaligSetzenFehler::KontoLaden)?;
+            let draft = if verified {
+                NeuesKonto::neu(benutzer_id, password_hash, now).with_verified_at(Some(now))
+            } else {
+                NeuesKonto::neu(benutzer_id, password_hash, now)
+            };
+            let konto = match uow.konten().create(draft).await {
+                Ok(created) => created,
+                Err(err) if matches!(err.current_context(), RepositoryError::Conflict) => {
+                    return Err(Report::new(
+                        PasswortErstmaligSetzenFehler::PasswortBereitsVorhanden,
+                    ));
+                }
+                Err(err) => {
+                    return Err(err).change_context(PasswortErstmaligSetzenFehler::KontoSpeichern);
+                }
+            };
+            benutzer.attach_konto(konto.id());
+            match uow.benutzer().update(&mut benutzer).await {
+                Ok(()) => {}
+                Err(err)
+                    if matches!(
+                        err.current_context(),
+                        RepositoryError::VersionMismatch { .. }
+                    ) =>
+                {
+                    return Err(Report::new(
+                        PasswortErstmaligSetzenFehler::PasswortBereitsVorhanden,
+                    ));
+                }
+                Err(err) => {
+                    return Err(err).change_context(PasswortErstmaligSetzenFehler::KontoSpeichern);
+                }
+            }
+            Ok::<_, Report<PasswortErstmaligSetzenFehler>>(())
+        }
+        .await;
+
+        uow.finish(ergebnis, PasswortErstmaligSetzenFehler::KontoLaden)
+            .await
     }
 }

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- External OIDC sign-in & account linking: players can sign in with configured external identity providers (Google, Apple, and generic OIDC providers), manage linked login methods and set a local password for passwordless accounts in `/optionen`, and confirm passwordless account deletion via fresh provider re-authentication. Existing accounts with the same email are never merged silently and instead guide players to link providers from `/optionen`.
 - Single-step signup & immediate play: new players register in one step (email, password, optional display name) with explicit duplicate-email feedback, start playing immediately for one round while unverified, and can confirm their email via `/registrierung/bestaetigen?token=...` (or resend the link from the `!` indicator in the profile menu or `/optionen`) to unlock unlimited games and game-event emails.
 - Public invite ticket preview: guests opening `/join?code=...` see the safe game title, grid size, player count, and status before creating an account or signing in.
 - Target-grouped board view (`Nach Ziel`) alongside the classic Bingo board (`Brett`) and dedicated highlighted `Fokus` tab in both active games and the Home hub (plus the post-game target overview), alongside per-task focus pinning (with a symbolic pin on board tiles), instant prompt/target search, an in-game `?` rules & visibility guide, and a dismissible first-capture tip.

@@ -49,6 +49,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const normalizedPath = pathname.replace(/\/$/, "") || "/";
   const onAuthRoute = [
     "/anmeldung",
+    "/anmeldung/oidc",
     "/registrierung",
     "/registrierung/bestaetigen",
     "/passwort",

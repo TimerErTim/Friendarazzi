@@ -30,6 +30,6 @@ fn main() {
         ))
         .build();
 
-    let api_service = openapi_service(dummy_app, std::iter::empty::<String>());
+    let api_service = openapi_service(dummy_app, "", std::iter::empty::<String>());
     println!("{}", api_service.spec());
 }

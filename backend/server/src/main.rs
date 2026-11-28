@@ -8,12 +8,16 @@ use error_stack::{Report, ResultExt};
 use friendarazzi_api::{errors::InternalServerError, openapi_service};
 use friendarazzi_core::{
     App,
-    adapters::{InMemorySigning, InMemoryThrottle, NullMailSender},
+    adapters::{InMemorySigning, InMemoryThrottle, NullMailSender, NullOidcProviderClient},
     application::IdentityProviderConfiguration,
-    domain::EmailAdresse,
-    ports::MailSender,
+    domain::{EmailAdresse, konto::OidcProviderId},
+    ports::{MailSender, OidcProviderClient},
 };
 use friendarazzi_filesystemstore::FileSystemObjectStore;
+use friendarazzi_oidc::{
+    AppleOidcConfig, GenericOidcConfig, GoogleOidcConfig, HttpOidcProviderClient,
+    OidcProvidersConfig,
+};
 use friendarazzi_scheduler::{FriendarazziScheduler, FriendarazziSchedulerConfig};
 use friendarazzi_smtp::{SmtpKonfiguration, SmtpMailSender, Verschlüsselung};
 use friendarazzi_sqlite::{
@@ -267,6 +271,119 @@ struct AppRuntime {
     scheduler_store: SQLiteStateStore,
 }
 
+fn lade_oidc_client(
+    config: &config::ServerConfig,
+    callback_base_url: &str,
+) -> Result<Arc<dyn OidcProviderClient>, Report<BackendServerError>> {
+    let validated_generic = config
+        .validate_and_collect_generic_oidc()
+        .map_err(|msg| Report::new(BackendServerError).attach(msg))?;
+
+    let google = match (
+        config
+            .oidc_google_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        config
+            .oidc_google_client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(id), Some(secret)) => Some(GoogleOidcConfig::new(id, secret)),
+        _ => None,
+    };
+
+    let apple = match (
+        config
+            .oidc_apple_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        config
+            .oidc_apple_team_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        config
+            .oidc_apple_key_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(client_id), Some(team_id), Some(key_id)) => {
+            let pem = if let Some(inline) = config
+                .oidc_apple_private_key_pem
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                inline.to_owned()
+            } else if let Some(path) = &config.oidc_apple_private_key_path {
+                std::fs::read_to_string(path).map_err(|source| {
+                    Report::new(BackendServerError).attach(format!(
+                        "Apple OIDC key `{}` cannot be read ({source})",
+                        path.display()
+                    ))
+                })?
+            } else {
+                return Err(Report::new(BackendServerError)
+                    .attach("Apple OIDC requires private key PEM or path"));
+            };
+            Some(AppleOidcConfig::new(client_id, team_id, key_id, pem))
+        }
+        _ => None,
+    };
+
+    let mut generic = Vec::with_capacity(validated_generic.len());
+    for entry in validated_generic {
+        let id = OidcProviderId::parse(&entry.id).map_err(|err| {
+            Report::new(BackendServerError).attach(format!(
+                "invalid generic OIDC provider id `{}`: {err}",
+                entry.id
+            ))
+        })?;
+        generic.push(GenericOidcConfig {
+            id,
+            display_name: entry.display_name.unwrap_or_else(|| "SSO".to_owned()),
+            issuer_url: entry.issuer_url,
+            client_id: entry.client_id,
+            client_secret: entry.client_secret,
+            scopes: entry.scopes,
+        });
+    }
+
+    if google.is_none() && apple.is_none() && generic.is_empty() {
+        return Ok(Arc::new(NullOidcProviderClient));
+    }
+
+    if config.public_url.is_none() && config.bind_address.starts_with("0.0.0.0") {
+        tracing::warn!(
+            bind_address = %config.bind_address,
+            "publicUrl is unset while OIDC providers are enabled; callbacks will use 0.0.0.0"
+        );
+    }
+
+    let client = HttpOidcProviderClient::new(OidcProvidersConfig {
+        callback_base_url: callback_base_url.to_owned(),
+        google,
+        apple,
+        generic,
+    })
+    .change_context(BackendServerError)?;
+    Ok(Arc::new(client))
+}
+
+fn resolve_api_url(config: &config::ServerConfig) -> String {
+    let local_api_url = format!("http://{}:{}/api", config.bind_address, config.bind_port);
+    config
+        .public_url
+        .as_deref()
+        .and_then(normalize_public_url)
+        .map(|public_url| public_url.api_url)
+        .unwrap_or(local_api_url)
+}
+
 async fn build_app_runtime(
     config: &config::ServerConfig,
     with_mail_relay: bool,
@@ -298,12 +415,15 @@ async fn build_app_runtime(
     let object_store = FileSystemObjectStore::new(config.object_store_dir.clone())
         .change_context(BackendServerError)?;
 
+    let api_url = resolve_api_url(config);
+
     let signing_key = build_signing_key(config)?;
     let mail_sender: Arc<dyn MailSender> = if with_mail_relay {
         lade_mail_sender(config)?
     } else {
         Arc::new(NullMailSender)
     };
+    let oidc_client = lade_oidc_client(config, &api_url)?;
     let konto = IdentityProviderConfiguration::neu(
         config.token_issuer.clone(),
         config.token_audience.clone(),
@@ -315,6 +435,7 @@ async fn build_app_runtime(
         .signing(Arc::new(signing_key))
         .throttle(Arc::new(InMemoryThrottle::new()))
         .mail_sender(mail_sender)
+        .oidc_client(oidc_client)
         .event_queue(Arc::clone(&event_queue))
         .konto(konto)
         .build();
@@ -365,13 +486,9 @@ async fn main() -> Result<(), Report<BackendServerError>> {
     let sched_worker = tokio::spawn(sched_fut);
 
     let local_api_url = format!("http://{}:{}/api", config.bind_address, config.bind_port);
-    let api_url = config
-        .public_url
-        .as_deref()
-        .and_then(normalize_public_url)
-        .map(|public_url| public_url.api_url)
-        .unwrap_or_else(|| local_api_url.clone());
-    let api_service = openapi_service(app, [api_url.clone()]);
+    let api_url = resolve_api_url(&config);
+
+    let api_service = openapi_service(app, config.frontend_basis_url.clone(), [api_url.clone()]);
 
     let tracing = Tracing.combine(RequestId::new().reuse_id(ReuseId::Use));
 

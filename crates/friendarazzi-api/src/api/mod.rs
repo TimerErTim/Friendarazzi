@@ -21,11 +21,12 @@ use friendarazzi_core::{
         BenachrichtigungUseCaseError, BenachrichtigungsEinstellungenAktualisieren, BenutzerLöschen,
         BenutzerLöschenFehler, CaptureUseCaseError, EmailBestätigen, EmailBestätigenFehler,
         EmailBestätigungErneutSenden, EmailBestätigungSendenFehler, Erneuerung, ErneuerungFehler,
-        GameUseCaseError, LockDraftPrompts, OidcCompleteCallback, OidcStartAuth, OidcUseCaseError,
-        PasswortErstmaligSetzenFehler, PasswortVergessen, PasswortVergessenFehler,
-        PasswortWiederherstellen, PasswortWiederherstellenFehler, ProfileUseCaseError,
-        Registrieren, RegistrierenFehler, SessionAusgestellt, StartDrafting, SubmitCapture,
-        UnlinkExternalIdentity, UnlockDraftPrompts, UploadAvatar,
+        GameUseCaseError, HostFillRemainingDrafts, LockDraftPrompts, OidcCompleteCallback,
+        OidcStartAuth, OidcUseCaseError, PasswortErstmaligSetzenFehler, PasswortVergessen,
+        PasswortVergessenFehler, PasswortWiederherstellen, PasswortWiederherstellenFehler,
+        ProfileUseCaseError, Registrieren, RegistrierenFehler, SessionAusgestellt,
+        SetDraftDeadline, StartDrafting, SubmitCapture, UnlinkExternalIdentity, UnlockDraftPrompts,
+        UploadAvatar,
     },
 };
 use tracing::warn;
@@ -214,6 +215,7 @@ impl FriendarazziAppApi {
                         status: (&game).into(),
                         playable_tile_count: game.playable_tile_count() as u32,
                         player_count: game.players().len() as u32,
+                        draft_deadline_at: game.draft_deadline_at(),
                     })
                 }
                 .await;
@@ -297,6 +299,30 @@ impl FriendarazziAppApi {
             .app
             .execute(auth, UnlockDraftPrompts { game_id })
             .await?;
+        self.load_game_detail_after_write(auth, game.id(), GameUseCaseError::Persistence)
+            .await
+    }
+
+    pub async fn game_host_fill_drafts(
+        &self,
+        auth: AuthContext,
+        game_id: GameId,
+        req: requests::HostFillDraftsRequest,
+    ) -> ResultReport<GameDetail, GameUseCaseError> {
+        let uc: HostFillRemainingDrafts = req.into_use_case(game_id);
+        let game = self.app.execute(auth, uc).await?;
+        self.load_game_detail_after_write(auth, game.id(), GameUseCaseError::Persistence)
+            .await
+    }
+
+    pub async fn game_set_draft_deadline(
+        &self,
+        auth: AuthContext,
+        game_id: GameId,
+        req: requests::SetDraftDeadlineRequest,
+    ) -> ResultReport<GameDetail, GameUseCaseError> {
+        let uc: SetDraftDeadline = req.into_use_case(game_id);
+        let game = self.app.execute(auth, uc).await?;
         self.load_game_detail_after_write(auth, game.id(), GameUseCaseError::Persistence)
             .await
     }
@@ -524,6 +550,7 @@ impl FriendarazziAppApi {
                         watching: game.player_watching(viewer_id).unwrap_or(true),
                         playable_tile_count: game.playable_tile_count() as u32,
                         draft_closes_at,
+                        draft_deadline_at: game.draft_deadline_at(),
                         server_now: now,
                         started_at,
                         ended_at,
@@ -1499,6 +1526,7 @@ fn game_to_summary(
         ready_player_count,
         needs_action,
         draft_closes_at,
+        draft_deadline_at: game.draft_deadline_at(),
         server_now,
         winner,
         started_at,

@@ -4,25 +4,31 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Clock,
   Download,
   RefreshCw,
   Search,
+  Shield,
   Trash2,
   Users,
   WifiOff,
+  XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { apiErrorMessage } from "@/api/errors";
 import {
   type BoardTileView,
   type CaptureFeedItem,
   type GameDetail,
   GameStatus,
+  type PlayerBadge,
   VisibilityMode,
 } from "@/api/friendarazzi-api";
 import { useBenutzerQuery, useFriendarazziMutations } from "@/api/hooks";
 import { BingoBoard } from "@/components/friendarazzi/bingo-board";
 import { CaptureTileDialog } from "@/components/friendarazzi/capture-tile-dialog";
+import { formatDeadlineShort } from "@/components/friendarazzi/draft-deadline-picker";
 import { FocusTaskList } from "@/components/friendarazzi/focus-task-list";
 import { HuntViewToggle } from "@/components/friendarazzi/hunt-view-toggle";
 import { AuthenticatedImage } from "@/components/friendarazzi/media-image";
@@ -35,6 +41,14 @@ import { Badge } from "@/components/ui/badge";
 import { CalloutNote, CodeTag } from "@/components/ui/brutal-elements";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Popover,
   PopoverContent,
@@ -56,7 +70,17 @@ import {
 import { newestCapturesFirst } from "@/lib/capture-feed";
 import { cn } from "@/lib/cn";
 import type { CachedBoardTile } from "@/lib/offline-capture-queue";
+import { useGameCountdown } from "@/lib/use-game-countdown";
 import { useOfflineCaptureQueue } from "@/lib/use-offline-capture-queue";
+
+function formatEndRemaining(seconds: number): string {
+  if (seconds < 60) return `${seconds} Sek.`;
+  const mins = Math.ceil(seconds / 60);
+  if (mins < 60) return `${mins} Min.`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs} Std. ${remMins} Min.` : `${hrs} Std.`;
+}
 
 const INITIAL_FEED_ITEMS = 3;
 
@@ -94,8 +118,26 @@ export function ActivePlayPhase({
   const [coachDismissed, setCoachDismissed] = useState(() =>
     hasDismissedCaptureCoachMark(),
   );
+  const [abandonConfirmOpen, setAbandonConfirmOpen] = useState(false);
+  const [transferTarget, setTransferTarget] = useState<PlayerBadge | null>(
+    null,
+  );
+  const [syncedAtMs, setSyncedAtMs] = useState(() => Date.now());
   const openedCaptureRef = useRef<string | null>(null);
   const openedTileRef = useRef<string | null>(null);
+  const isHost = me.data?.id === game.hostUserId;
+
+  useEffect(() => {
+    if (game.serverNow) {
+      setSyncedAtMs(Date.now());
+    }
+  }, [game.serverNow]);
+
+  const endsInSeconds = useGameCountdown(
+    game.endsAt,
+    game.serverNow,
+    syncedAtMs,
+  );
 
   useEffect(() => {
     setPinnedTileIds(loadPinnedTiles(game.id));
@@ -222,12 +264,25 @@ export function ActivePlayPhase({
       {/* Left: Single compact control bar directly above Brett / Nach Ziel / Fokus */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <HuntViewToggle
-            value={viewMode}
-            onValueChange={handleViewModeChange}
-            pinnedCount={pinnedTiles.length}
-            ariaLabel="Brett-Ansicht wählen"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <HuntViewToggle
+              value={viewMode}
+              onValueChange={handleViewModeChange}
+              pinnedCount={pinnedTiles.length}
+              ariaLabel="Brett-Ansicht wählen"
+            />
+            {game.endsAt && endsInSeconds !== null ? (
+              <span
+                className="brutal-shadow-sm inline-flex shrink-0 items-center gap-1 rounded-sm border-2 border-strong bg-cyan-subtle px-2 py-0.5 font-mono text-[11px] font-bold text-ink tabular-nums"
+                title={`Spiel endet spätestens am ${formatDeadlineShort(game.endsAt)}`}
+              >
+                <Clock className="size-3.5" aria-hidden="true" />
+                {endsInSeconds === 0
+                  ? "Zeit abgelaufen"
+                  : `Noch ${formatEndRemaining(endsInSeconds)}`}
+              </span>
+            ) : null}
+          </div>
 
           <div className="flex items-center gap-1.5">
             <Button
@@ -269,11 +324,42 @@ export function ActivePlayPhase({
                 </p>
                 <ul className="divide-y divide-subtle">
                   {game.players.map((p) => (
-                    <li key={p.id} className="py-1.5 first:pt-0 last:pb-0">
-                      <PlayerBadgeLink user={p} compact />
+                    <li
+                      key={p.id}
+                      className="flex items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <PlayerBadgeLink user={p} compact />
+                      </div>
+                      {isHost && p.id !== me.data?.id ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`${p.displayName} zum Host machen`}
+                          title="Host übergeben"
+                          onClick={() => setTransferTarget(p)}
+                        >
+                          <Shield className="size-4" aria-hidden="true" />
+                        </Button>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
+                {isHost ? (
+                  <div className="mt-2 border-t-2 border-subtle pt-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="w-full text-error hover:bg-error-subtle"
+                      onClick={() => setAbandonConfirmOpen(true)}
+                    >
+                      <XCircle className="size-4" aria-hidden="true" />
+                      Spiel abbrechen
+                    </Button>
+                  </div>
+                ) : null}
               </PopoverContent>
             </Popover>
 
@@ -627,6 +713,101 @@ export function ActivePlayPhase({
         }
         onDiscardTrayItem={(itemId) => queue.removeItem(itemId)}
       />
+
+      <Dialog
+        open={Boolean(transferTarget)}
+        onOpenChange={(open) => {
+          if (!open) setTransferTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Host-Rolle an {transferTarget?.displayName} übergeben?
+            </DialogTitle>
+            <DialogDescription>
+              {transferTarget?.displayName} übernimmt die Host-Rechte für dieses
+              laufende Spiel.
+            </DialogDescription>
+          </DialogHeader>
+          {mutations.transferHost.isError ? (
+            <Alert variant="error">
+              {apiErrorMessage(mutations.transferHost.error, {
+                fallback: "Host-Rolle konnte nicht übergeben werden.",
+              })}
+            </Alert>
+          ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={mutations.transferHost.isPending}
+              onClick={() => setTransferTarget(null)}
+            >
+              Abbrechen
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              disabled={!transferTarget || mutations.transferHost.isPending}
+              onClick={() => {
+                if (!transferTarget) return;
+                void mutations.transferHost
+                  .mutateAsync({
+                    gameId: game.id,
+                    newHostUserId: transferTarget.id,
+                  })
+                  .then(() => setTransferTarget(null));
+              }}
+            >
+              {mutations.transferHost.isPending ? "Übergibt …" : "Übergeben"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={abandonConfirmOpen} onOpenChange={setAbandonConfirmOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Spiel abbrechen?</DialogTitle>
+            <DialogDescription>
+              Die Runde wird sofort beendet und im Rückblick ohne Goldmedaille
+              abgelegt. Bisherige Fotos bleiben sichtbar.
+            </DialogDescription>
+          </DialogHeader>
+          {mutations.abandonGame.isError ? (
+            <Alert variant="error">
+              {apiErrorMessage(mutations.abandonGame.error, {
+                fallback: "Spiel konnte nicht abgebrochen werden.",
+              })}
+            </Alert>
+          ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={mutations.abandonGame.isPending}
+              onClick={() => setAbandonConfirmOpen(false)}
+            >
+              Abbrechen
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              disabled={mutations.abandonGame.isPending}
+              onClick={() => {
+                void mutations.abandonGame.mutateAsync(game.id).then(() => {
+                  setAbandonConfirmOpen(false);
+                });
+              }}
+            >
+              {mutations.abandonGame.isPending
+                ? "Bricht ab …"
+                : "Spiel abbrechen"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

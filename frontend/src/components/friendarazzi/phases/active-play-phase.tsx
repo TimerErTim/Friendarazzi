@@ -1,14 +1,26 @@
 "use client";
 
-import { ChevronDown, ChevronUp, Search, Users } from "lucide-react";
+import {
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  RefreshCw,
+  Search,
+  Trash2,
+  Users,
+  WifiOff,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   type BoardTileView,
   type CaptureFeedItem,
   type GameDetail,
+  GameStatus,
   VisibilityMode,
 } from "@/api/friendarazzi-api";
+import { useBenutzerQuery, useFriendarazziMutations } from "@/api/hooks";
 import { BingoBoard } from "@/components/friendarazzi/bingo-board";
 import { CaptureTileDialog } from "@/components/friendarazzi/capture-tile-dialog";
 import { FocusTaskList } from "@/components/friendarazzi/focus-task-list";
@@ -16,6 +28,7 @@ import { HuntViewToggle } from "@/components/friendarazzi/hunt-view-toggle";
 import { AuthenticatedImage } from "@/components/friendarazzi/media-image";
 import { PhotoLightbox } from "@/components/friendarazzi/photo-lightbox";
 import { PlayerBadgeLink } from "@/components/friendarazzi/player-avatar";
+import { QuickCaptureSheet } from "@/components/friendarazzi/quick-capture-sheet";
 import { TargetGroupedBoard } from "@/components/friendarazzi/target-grouped-board";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +55,8 @@ import {
 } from "@/lib/board-grouping";
 import { newestCapturesFirst } from "@/lib/capture-feed";
 import { cn } from "@/lib/cn";
+import type { CachedBoardTile } from "@/lib/offline-capture-queue";
+import { useOfflineCaptureQueue } from "@/lib/use-offline-capture-queue";
 
 const INITIAL_FEED_ITEMS = 3;
 
@@ -58,7 +73,12 @@ export function ActivePlayPhase({
   initialTileId?: string | null;
   onConsumeInitialTile?: () => void;
 }) {
+  const me = useBenutzerQuery();
+  const mutations = useFriendarazziMutations();
+  const queue = useOfflineCaptureQueue(game);
   const [selectedTile, setSelectedTile] = useState<BoardTileView | null>(null);
+  const [quickSheetOpen, setQuickSheetOpen] = useState(false);
+  const [initialTrayId, setInitialTrayId] = useState<string | null>(null);
   const [lightboxCapture, setLightboxCapture] =
     useState<CaptureFeedItem | null>(null);
   const [mobileFeedOpen, setMobileFeedOpen] = useState(false);
@@ -184,6 +204,19 @@ export function ActivePlayPhase({
     : newestFirstFeed.slice(0, INITIAL_FEED_ITEMS);
   const hiddenFeedCount = Math.max(0, game.feed.length - visibleFeed.length);
 
+  const openTilesForQuickSheet: CachedBoardTile[] = (
+    board?.tiles.map((t) => ({
+      id: t.id,
+      promptText: t.promptText,
+      targetUserId: t.targetUser.id,
+      targetDisplayName: t.targetUser.displayName,
+      isCaptured: t.isCaptured,
+    })) ??
+    queue.cachedSnapshot?.tiles ??
+    []
+  ).filter((tile) => !tile.isCaptured);
+  const trayItems = queue.items.filter((item) => item.status === "tray");
+
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[1.5fr_0.75fr] lg:gap-5">
       {/* Left: Single compact control bar directly above Brett / Nach Ziel / Fokus */}
@@ -197,6 +230,23 @@ export function ActivePlayPhase({
           />
 
           <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              className="gap-1.5"
+              onClick={() => {
+                setInitialTrayId(null);
+                setQuickSheetOpen(true);
+              }}
+            >
+              <Camera className="size-4" aria-hidden="true" />
+              <span>
+                Schnellfoto
+                {trayItems.length > 0 ? ` (${trayItems.length})` : ""}
+              </span>
+            </Button>
+
             <Popover>
               <PopoverTrigger asChild>
                 <Button
@@ -249,6 +299,95 @@ export function ActivePlayPhase({
             </Button>
           </div>
         </div>
+
+        {!queue.isOnline || queue.items.length > 0 ? (
+          <section
+            aria-label="Offline-Warteschlange und Foto-Ablage"
+            className="brutal-shadow-sm space-y-2 rounded-md border-2 border-strong bg-surface p-3"
+          >
+            {!queue.isOnline ? (
+              <p className="flex items-center gap-2 font-mono text-xs font-bold text-ink">
+                <WifiOff className="size-4 shrink-0" aria-hidden="true" />
+                Offline – Fotos bleiben lokal gespeichert und werden bei Netz
+                automatisch hochgeladen.
+              </p>
+            ) : null}
+
+            {queue.items.map((item) => {
+              const targetTile = board.tiles.find((t) => t.id === item.tileId);
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-sm border-2 border-subtle bg-surface-muted px-2.5 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-bold text-ink">
+                      {item.status === "tray"
+                        ? "Schnappschuss in Ablage (noch keinem Feld zugeordnet)"
+                        : (targetTile?.promptText ?? item.fileName)}
+                    </p>
+                    <p className="font-mono text-[11px] text-secondary">
+                      {item.status === "tray"
+                        ? "Bereit zum Zuordnen"
+                        : item.status === "pending"
+                          ? "Wartet auf Upload …"
+                          : item.status === "uploading"
+                            ? "Wird hochgeladen …"
+                            : (item.errorMessage ?? "Upload fehlgeschlagen")}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {item.status === "tray" ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setInitialTrayId(item.id);
+                          setQuickSheetOpen(true);
+                        }}
+                      >
+                        Zuordnen
+                      </Button>
+                    ) : null}
+                    {item.status === "conflict_ended" ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => queue.downloadItem(item)}
+                      >
+                        <Download className="size-3.5" aria-hidden="true" />
+                        Lokal speichern
+                      </Button>
+                    ) : null}
+                    {item.status === "error" ||
+                    (item.status === "pending" && queue.isOnline) ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => void queue.retryItem(item.id)}
+                      >
+                        <RefreshCw className="size-3.5" aria-hidden="true" />
+                        Senden
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Lokales Foto entfernen"
+                      onClick={() => void queue.removeItem(item.id)}
+                    >
+                      <Trash2 className="size-4" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        ) : null}
 
         {searchOpen || hasActiveFilter ? (
           <SearchInput
@@ -442,11 +581,30 @@ export function ActivePlayPhase({
           }
         }}
         onCaptured={handleTileCaptured}
+        onSubmitOffline={
+          queue.isOnline
+            ? undefined
+            : (tileId, file) => queue.enqueueForTile(tileId, file)
+        }
       />
 
       <PhotoLightbox
         capture={lightboxCapture}
         open={Boolean(lightboxCapture)}
+        canRetract={Boolean(
+          lightboxCapture &&
+            lightboxCapture.catcher.id === me.data?.id &&
+            game.status === GameStatus.Active,
+        )}
+        isRetracting={mutations.retractCapture.isPending}
+        retractError={mutations.retractCapture.error}
+        onRetract={async (cap) => {
+          await mutations.retractCapture.mutateAsync({
+            gameId: game.id,
+            captureId: cap.id,
+          });
+          setLightboxCapture(null);
+        }}
         onOpenChange={(open) => {
           if (!open) {
             setLightboxCapture(null);
@@ -455,6 +613,19 @@ export function ActivePlayPhase({
             }
           }
         }}
+      />
+
+      <QuickCaptureSheet
+        open={quickSheetOpen}
+        onOpenChange={setQuickSheetOpen}
+        openTiles={openTilesForQuickSheet}
+        trayItems={trayItems}
+        initialSelectedTrayId={initialTrayId}
+        onAddTrayPhoto={(file) => queue.enqueueTrayPhoto(file)}
+        onAssignTrayItem={(itemId, tileId) =>
+          queue.assignAndEnqueue(itemId, tileId)
+        }
+        onDiscardTrayItem={(itemId) => queue.removeItem(itemId)}
       />
     </div>
   );

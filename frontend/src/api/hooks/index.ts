@@ -2,6 +2,7 @@ export { useAuth } from "../auth-provider";
 export { useErfolgsmeldung } from "./erfolgsmeldung";
 export { useAuthMutations, useFriendarazziMutations } from "./mutations";
 export {
+  useAuthProvidersQuery,
   useBenutzerQuery,
   useDecksQuery,
   useGameByCodeQuery,
@@ -9,6 +10,7 @@ export {
   useGameDetailsQueries,
   useGamesQuery,
   useHealthQuery,
+  useLoginMethodsQuery,
   useMediaObjectUrl,
   useNotificationPreferencesQuery,
   useNotificationsQuery,

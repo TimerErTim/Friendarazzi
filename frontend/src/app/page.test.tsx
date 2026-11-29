@@ -231,7 +231,7 @@ describe("HomePage", () => {
     window.localStorage.clear();
   });
 
-  it("renders all running boards with Raster/Nach Ziel toggle and cross-game pinned tasks", () => {
+  it("renders all running boards with Brett/Nach Ziel/Fokus tabs and cross-game pinned tasks in Fokus", () => {
     savePinnedTiles("game-1", ["tile-1", "tile-done"]);
     savePinnedTiles("game-2", ["tile-2"]);
 
@@ -239,13 +239,11 @@ describe("HomePage", () => {
 
     expect(screen.queryByText(/Laufende Spiele/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Vergangene Matches/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Angeheftete Aufgaben/i)).not.toBeInTheDocument();
 
     expect(screen.getByText("Aktive Bretter (2)")).toBeInTheDocument();
-    expect(screen.getByText("Angeheftete Aufgaben (2)")).toBeInTheDocument();
-    expect(screen.getAllByText("Bestellt Espresso").length).toBeGreaterThan(1);
-    expect(screen.getAllByText("Vergisst Sonnenbrille").length).toBeGreaterThan(
-      1,
-    );
+    expect(screen.getByText("Bestellt Espresso")).toBeInTheDocument();
+    expect(screen.getByText("Vergisst Sonnenbrille")).toBeInTheDocument();
     expect(screen.getByText("Schon erledigt")).toBeInTheDocument();
 
     fireEvent.click(
@@ -253,7 +251,6 @@ describe("HomePage", () => {
     );
     expect(screen.getByText("Offene Ziele")).toBeInTheDocument();
     expect(screen.queryByText("Schon erledigt")).not.toBeInTheDocument();
-    // In Nach Ziel view, open tasks from both games appear under their buddy cards without game-board splitting
     expect(screen.getAllByText("Freitagabend").length).toBeGreaterThanOrEqual(
       1,
     );
@@ -261,15 +258,22 @@ describe("HomePage", () => {
       1,
     );
 
-    const unpinButton = screen.getAllByRole("button", {
-      name: "Auftrag „Bestellt Espresso“ aus Fokus entfernen",
-    })[0];
-    expect(unpinButton).toBeDefined();
-    if (unpinButton) {
-      fireEvent.click(unpinButton);
-    }
+    fireEvent.click(screen.getByRole("radio", { name: "Fokus-Liste" }));
+    expect(
+      screen.getByRole("heading", { name: "Fokus (2)" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Fokus-Liste")).toBeInTheDocument();
+    expect(screen.getByText("Bestellt Espresso")).toBeInTheDocument();
+    expect(screen.getByText("Vergisst Sonnenbrille")).toBeInTheDocument();
 
-    expect(screen.getByText("Angeheftete Aufgaben (1)")).toBeInTheDocument();
+    const unpinButton = screen.getByRole("button", {
+      name: "Auftrag „Bestellt Espresso“ aus Fokus entfernen",
+    });
+    fireEvent.click(unpinButton);
+
+    expect(
+      screen.getByRole("heading", { name: "Fokus (1)" }),
+    ).toBeInTheDocument();
     expect(loadPinnedTiles("game-1")).toEqual(["tile-done"]);
   });
 

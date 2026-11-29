@@ -6,6 +6,7 @@ import type {
 } from "@/api/friendarazzi-api";
 
 export type BoardViewMode = "grid" | "list";
+export type HuntViewMode = "grid" | "list" | "focus";
 
 const VIEW_MODE_KEY = "friendarazzi:board_view_mode";
 const PINNED_TILES_PREFIX = "friendarazzi:pinned_tiles:";
@@ -344,6 +345,28 @@ export function togglePinnedTile(
   return [...current, tileId];
 }
 
+export function loadHuntViewMode(): HuntViewMode {
+  if (typeof window === "undefined") return "grid";
+  try {
+    const raw = window.localStorage.getItem(VIEW_MODE_KEY);
+    if (raw === "list" || raw === "focus") {
+      return raw;
+    }
+    return "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+export function saveHuntViewMode(mode: HuntViewMode): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(VIEW_MODE_KEY, mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadBoardViewMode(): BoardViewMode {
   if (typeof window === "undefined") return "grid";
   try {
@@ -355,12 +378,7 @@ export function loadBoardViewMode(): BoardViewMode {
 }
 
 export function saveBoardViewMode(mode: BoardViewMode): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(VIEW_MODE_KEY, mode);
-  } catch {
-    // Ignore storage errors
-  }
+  saveHuntViewMode(mode);
 }
 
 export function loadPinnedTiles(gameId: string): string[] {

@@ -1,15 +1,6 @@
 "use client";
 
-import {
-  ChevronDown,
-  ChevronUp,
-  LayoutGrid,
-  List,
-  Pin,
-  Search,
-  Users,
-  X,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, Search, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -20,6 +11,8 @@ import {
 } from "@/api/friendarazzi-api";
 import { BingoBoard } from "@/components/friendarazzi/bingo-board";
 import { CaptureTileDialog } from "@/components/friendarazzi/capture-tile-dialog";
+import { FocusTaskList } from "@/components/friendarazzi/focus-task-list";
+import { HuntViewToggle } from "@/components/friendarazzi/hunt-view-toggle";
 import { AuthenticatedImage } from "@/components/friendarazzi/media-image";
 import { PhotoLightbox } from "@/components/friendarazzi/photo-lightbox";
 import { PlayerBadgeLink } from "@/components/friendarazzi/player-avatar";
@@ -36,15 +29,14 @@ import {
 } from "@/components/ui/popover";
 import { SearchInput } from "@/components/ui/search-input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
-  type BoardViewMode,
   dismissCaptureCoachMark,
   filterTileMatches,
+  type HuntViewMode,
   hasDismissedCaptureCoachMark,
-  loadBoardViewMode,
+  loadHuntViewMode,
   loadPinnedTiles,
-  saveBoardViewMode,
+  saveHuntViewMode,
   savePinnedTiles,
   togglePinnedTile,
 } from "@/lib/board-grouping";
@@ -71,8 +63,8 @@ export function ActivePlayPhase({
     useState<CaptureFeedItem | null>(null);
   const [mobileFeedOpen, setMobileFeedOpen] = useState(false);
   const [showAllFeed, setShowAllFeed] = useState(false);
-  const [viewMode, setViewMode] = useState<BoardViewMode>(() =>
-    loadBoardViewMode(),
+  const [viewMode, setViewMode] = useState<HuntViewMode>(() =>
+    loadHuntViewMode(),
   );
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -141,10 +133,18 @@ export function ActivePlayPhase({
     [pinnedTiles],
   );
 
+  const filteredPinnedTiles = useMemo(
+    () =>
+      pinnedTiles.filter((tile) =>
+        filterTileMatches(tile, { query: searchQuery }),
+      ),
+    [pinnedTiles, searchQuery],
+  );
+
   function handleViewModeChange(next: string) {
-    if (next !== "grid" && next !== "list") return;
+    if (next !== "grid" && next !== "list" && next !== "focus") return;
     setViewMode(next);
-    saveBoardViewMode(next);
+    saveHuntViewMode(next);
   }
 
   function handleTogglePinTile(tileId: string) {
@@ -186,24 +186,15 @@ export function ActivePlayPhase({
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[1.5fr_0.75fr] lg:gap-5">
-      {/* Left: Single compact control bar + always-visible Focus strip directly above the hero board */}
+      {/* Left: Single compact control bar directly above Brett / Nach Ziel / Fokus */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <ToggleGroup
-            type="single"
+          <HuntViewToggle
             value={viewMode}
             onValueChange={handleViewModeChange}
-            aria-label="Brett-Ansicht wählen"
-          >
-            <ToggleGroupItem value="grid" aria-label="Raster-Ansicht">
-              <LayoutGrid className="size-4" aria-hidden="true" />
-              <span>Raster</span>
-            </ToggleGroupItem>
-            <ToggleGroupItem value="list" aria-label="Liste nach Zielperson">
-              <List className="size-4" aria-hidden="true" />
-              <span>Nach Ziel</span>
-            </ToggleGroupItem>
-          </ToggleGroup>
+            pinnedCount={pinnedTiles.length}
+            ariaLabel="Brett-Ansicht wählen"
+          />
 
           <div className="flex items-center gap-1.5">
             <Popover>
@@ -269,46 +260,19 @@ export function ActivePlayPhase({
           />
         ) : null}
 
-        {pinnedTiles.length > 0 ? (
-          <div className="border-l-2 border-info pl-2.5">
-            <p className="mb-0.5 flex items-center gap-1 font-mono text-[10px] font-bold tracking-wider text-info uppercase">
-              <Pin
-                className="size-3 rotate-45 fill-info text-info"
-                aria-hidden="true"
-              />
-              <span>Fokus</span>
-            </p>
-            <ul className="space-y-0.5">
-              {pinnedTiles.map((tile) => (
-                <li
-                  key={tile.id}
-                  className="flex items-center justify-between gap-2 text-xs leading-snug"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTile(tile)}
-                    className="relative min-w-0 flex-1 cursor-pointer py-0.5 text-left text-ink before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                  >
-                    <span className="font-mono font-bold">
-                      {tile.targetUser.displayName}:
-                    </span>{" "}
-                    <span className="font-medium">{tile.promptText}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Auftrag „${tile.promptText}“ aus Fokus entfernen`}
-                    onClick={() => handleTogglePinTile(tile.id)}
-                    className="relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-secondary before:absolute before:-inset-2 before:content-[''] hover:bg-info/15 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-
-        {viewMode === "list" ? (
+        {viewMode === "focus" ? (
+          <FocusTaskList
+            entries={filteredPinnedTiles.map((tile) => ({
+              key: tile.id,
+              tile,
+              onCapture: () => setSelectedTile(tile),
+              onUnpin: () => handleTogglePinTile(tile.id),
+            }))}
+            hasAnyPinned={pinnedTiles.length > 0}
+            searchQuery={searchQuery}
+            onSwitchToTargets={() => handleViewModeChange("list")}
+          />
+        ) : viewMode === "list" ? (
           <TargetGroupedBoard
             board={board}
             feed={game.feed}
@@ -335,9 +299,9 @@ export function ActivePlayPhase({
           <Alert variant="info">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p>
-                <strong>Tipp für die Jagd:</strong> Wechsle zwischen Raster und
-                „Nach Ziel“ oder hefte einzelne Aufträge an – deine angehefteten
-                Aufgaben erscheinen auch direkt auf Home.
+                <strong>Tipp für die Jagd:</strong> Wechsle zwischen „Brett“,
+                „Nach Ziel“ und „Fokus“ – hefte Aufträge an, um sie im Fokus-Tab
+                hier und direkt auf Home griffbereit zu haben.
               </p>
               <Button
                 type="button"

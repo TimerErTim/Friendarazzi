@@ -134,7 +134,7 @@ describe("ActivePlayPhase", () => {
     window.localStorage.clear();
   });
 
-  it("switches views cleanly, hides captured tasks in Nach Ziel, pins individual tasks, and toggles search", () => {
+  it("switches across Brett, Nach Ziel, and Fokus tabs, pins tasks into Fokus, and filters with search", () => {
     render(<ActivePlayPhase game={makeActiveGame()} />);
 
     expect(
@@ -145,14 +145,19 @@ describe("ActivePlayPhase", () => {
     ).not.toBeInTheDocument();
 
     expect(
-      screen.getByRole("radio", { name: "Raster-Ansicht" }),
+      screen.getByRole("radio", { name: "Brett-Ansicht" }),
     ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getAllByText("Schaut auf die Uhr").length,
     ).toBeGreaterThanOrEqual(1);
 
+    fireEvent.click(screen.getByRole("radio", { name: "Fokus-Liste" }));
+    expect(
+      screen.getByText("Noch keine Aufträge im Fokus"),
+    ).toBeInTheDocument();
+
     fireEvent.click(
-      screen.getByRole("radio", { name: "Liste nach Zielperson" }),
+      screen.getByRole("button", { name: /Zu „Nach Ziel“ wechseln/i }),
     );
     expect(
       screen.getByRole("radio", { name: "Liste nach Zielperson" }),
@@ -166,25 +171,33 @@ describe("ActivePlayPhase", () => {
         name: "Auftrag „Trinkt Wasser“ anheften",
       }),
     );
-    expect(screen.getByText("Fokus")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Fokus-Liste" }));
+    expect(screen.getByText("Fokus-Liste")).toBeInTheDocument();
+    expect(screen.getByText("Trinkt Wasser")).toBeInTheDocument();
     expect(
-      screen.getAllByRole("button", {
+      screen.getByRole("button", {
         name: "Auftrag „Trinkt Wasser“ aus Fokus entfernen",
       }),
-    ).toHaveLength(2);
+    ).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", {
         name: "Aufträge oder Ziele durchsuchen",
       }),
     );
-    expect(
-      screen.getByRole("searchbox", {
-        name: "Suchfeld für Aufträge oder Ziele",
-      }),
-    ).toBeInTheDocument();
+    const searchInput = screen.getByRole("searchbox", {
+      name: "Suchfeld für Aufträge oder Ziele",
+    });
+    expect(searchInput).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("radio", { name: "Raster-Ansicht" }));
+    fireEvent.change(searchInput, { target: { value: "unbekannt" } });
+    expect(
+      screen.getByText(/Keine angehefteten Aufträge für „unbekannt“ gefunden/i),
+    ).toBeInTheDocument();
+    fireEvent.change(searchInput, { target: { value: "" } });
+
+    fireEvent.click(screen.getByRole("radio", { name: "Brett-Ansicht" }));
     const pinnedGridTile = screen.getByRole("button", {
       name: /Bob: Trinkt Wasser \(Foto aufnehmen, angeheftet\)/,
     });

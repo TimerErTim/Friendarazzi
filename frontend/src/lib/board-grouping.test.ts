@@ -11,7 +11,10 @@ import {
   aggregateMatchByTarget,
   groupActiveGamesByTarget,
   groupTilesByTarget,
+  loadBoardViewMode,
+  loadHuntViewMode,
   loadPinnedTiles,
+  saveHuntViewMode,
   savePinnedTiles,
   togglePinnedTile,
 } from "./board-grouping";
@@ -180,5 +183,16 @@ describe("board-grouping", () => {
     expect(groups[0]?.hasPinnedTile).toBe(true);
     expect(groups[0]?.entries.map((e) => e.tile.id)).toEqual(["t3", "t2"]);
     expect(groups[0]?.entries[0]?.gameTitle).toBe("Urlaub");
+  });
+
+  it("persists hunt view mode including focus while keeping completed board view safe", () => {
+    window.localStorage.clear();
+    expect(loadHuntViewMode()).toBe("grid");
+    saveHuntViewMode("focus");
+    expect(loadHuntViewMode()).toBe("focus");
+    expect(loadBoardViewMode()).toBe("grid");
+    saveHuntViewMode("list");
+    expect(loadHuntViewMode()).toBe("list");
+    expect(loadBoardViewMode()).toBe("list");
   });
 });

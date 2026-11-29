@@ -7,16 +7,12 @@ import {
   Dices,
   Eye,
   EyeOff,
-  LayoutGrid,
-  List,
   Lock,
-  Pin,
   Plus,
   Sparkles,
   Ticket,
   Trophy,
   Users,
-  X,
   Zap,
 } from "lucide-react";
 import Link from "next/link";
@@ -40,6 +36,8 @@ import {
 import { Wordmark } from "@/components/brand/wordmark";
 import { BingoBoard } from "@/components/friendarazzi/bingo-board";
 import { CaptureTileDialog } from "@/components/friendarazzi/capture-tile-dialog";
+import { FocusTaskList } from "@/components/friendarazzi/focus-task-list";
+import { HuntViewToggle } from "@/components/friendarazzi/hunt-view-toggle";
 import { PhotoLightbox } from "@/components/friendarazzi/photo-lightbox";
 import { CrossGameTargetGroupedBoard } from "@/components/friendarazzi/target-grouped-board";
 import { Alert } from "@/components/ui/alert";
@@ -50,7 +48,6 @@ import {
   SparkleIcon,
 } from "@/components/ui/brutal-elements";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -62,12 +59,11 @@ import {
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
-  type BoardViewMode,
-  loadBoardViewMode,
+  type HuntViewMode,
+  loadHuntViewMode,
   loadPinnedTiles,
-  saveBoardViewMode,
+  saveHuntViewMode,
   savePinnedTiles,
   togglePinnedTile,
 } from "@/lib/board-grouping";
@@ -568,8 +564,8 @@ function AuthenticatedHome() {
     VisibilityMode.Undercover,
   );
   const [inviteCode, setInviteCode] = useState("");
-  const [boardViewMode, setBoardViewMode] = useState<BoardViewMode>(() =>
-    loadBoardViewMode(),
+  const [boardViewMode, setBoardViewMode] = useState<HuntViewMode>(() =>
+    loadHuntViewMode(),
   );
   const [pinnedByGame, setPinnedByGame] = useState<Record<string, string[]>>(
     {},
@@ -644,9 +640,9 @@ function AuthenticatedHome() {
   });
 
   function handleViewModeChange(next: string) {
-    if (next !== "grid" && next !== "list") return;
+    if (next !== "grid" && next !== "list" && next !== "focus") return;
     setBoardViewMode(next);
-    saveBoardViewMode(next);
+    saveHuntViewMode(next);
   }
 
   function handleTogglePinTile(gameId: string, tileId: string) {
@@ -746,93 +742,23 @@ function AuthenticatedHome() {
         </form>
       </section>
 
-      {/* Pinned Tasks Across All Running Games */}
-      {pinnedTasks.length > 0 || isLoadingPinned ? (
-        <section className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <Pin
-              className="size-4 rotate-45 fill-info text-info"
-              aria-hidden="true"
-            />
-            <h2 className="font-display text-lg tracking-tight text-ink sm:text-xl">
-              Angeheftete Aufgaben ({pinnedTasks.length})
-            </h2>
-          </div>
-
-          {pinnedTasks.length === 0 ? (
-            <div className="grid gap-3 md:grid-cols-2">
-              <Skeleton className="h-20 w-full" />
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {pinnedTasks.map(({ game, tile }) => (
-                <Card
-                  key={`${game.id}-${tile.id}`}
-                  className="flex items-stretch overflow-hidden border-info"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setCaptureTarget({ gameId: game.id, tile })}
-                    className="flex min-h-14 min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-info/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-[2px] border border-strong bg-primary px-1.5 py-0.5 font-mono text-[10px] leading-none font-bold text-primary-foreground">
-                          {tile.targetUser.displayName}
-                        </span>
-                        <span className="truncate font-mono text-[11px] font-bold text-secondary">
-                          {game.title}
-                        </span>
-                      </div>
-                      <p className="text-sm leading-snug font-bold text-ink">
-                        {tile.promptText}
-                      </p>
-                    </div>
-                    <Camera
-                      className="size-4 shrink-0 text-secondary"
-                      aria-hidden="true"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Auftrag „${tile.promptText}“ aus Fokus entfernen`}
-                    title="Aus Fokus entfernen"
-                    onClick={() => handleTogglePinTile(game.id, tile.id)}
-                    className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center border-l-2 border-info bg-info/10 px-3 text-ink transition-colors hover:bg-info/20 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
-                  >
-                    <X className="size-4" aria-hidden="true" />
-                  </button>
-                </Card>
-              ))}
-            </div>
-          )}
-        </section>
-      ) : null}
-
-      {/* Central Playing Hub: All Running Bingo Boards or Unified Target List */}
+      {/* Central Playing Hub: All Running Bingo Boards, Unified Target List, or Focus */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-lg tracking-tight text-ink sm:text-xl">
-            {boardViewMode === "list"
-              ? "Offene Ziele"
-              : `Aktive Bretter (${runningActiveGames.length})`}
+            {boardViewMode === "focus"
+              ? `Fokus (${pinnedTasks.length})`
+              : boardViewMode === "list"
+                ? "Offene Ziele"
+                : `Aktive Bretter (${runningActiveGames.length})`}
           </h2>
           {runningActiveGames.length > 0 ? (
-            <ToggleGroup
-              type="single"
+            <HuntViewToggle
               value={boardViewMode}
               onValueChange={handleViewModeChange}
-              aria-label="Brett-Ansicht auf Home wählen"
-            >
-              <ToggleGroupItem value="grid" aria-label="Raster-Ansicht">
-                <LayoutGrid className="size-4" aria-hidden="true" />
-                <span>Raster</span>
-              </ToggleGroupItem>
-              <ToggleGroupItem value="list" aria-label="Liste nach Zielperson">
-                <List className="size-4" aria-hidden="true" />
-                <span>Nach Ziel</span>
-              </ToggleGroupItem>
-            </ToggleGroup>
+              pinnedCount={pinnedTasks.length}
+              ariaLabel="Brett-Ansicht auf Home wählen"
+            />
           ) : null}
         </div>
 
@@ -861,6 +787,21 @@ function AuthenticatedHome() {
               ) : null}
             </div>
           </CalloutNote>
+        ) : boardViewMode === "focus" ? (
+          isLoadingPinned && pinnedTasks.length === 0 ? (
+            <Skeleton className="h-36 w-full" />
+          ) : (
+            <FocusTaskList
+              entries={pinnedTasks.map(({ game, tile }) => ({
+                key: `${game.id}-${tile.id}`,
+                tile,
+                gameTitle: game.title,
+                onCapture: () => setCaptureTarget({ gameId: game.id, tile }),
+                onUnpin: () => handleTogglePinTile(game.id, tile.id),
+              }))}
+              onSwitchToTargets={() => handleViewModeChange("list")}
+            />
+          )
         ) : boardViewMode === "list" ? (
           activeDetailsQueries.some((q) => q.isLoading && !q.data) ? (
             <div className="grid gap-4 md:grid-cols-2">

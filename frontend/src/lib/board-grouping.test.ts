@@ -9,8 +9,14 @@ import type {
 
 import {
   aggregateMatchByTarget,
+  groupActiveGamesByTarget,
   groupTilesByTarget,
-  togglePinnedTarget,
+  loadBoardViewMode,
+  loadHuntViewMode,
+  loadPinnedTiles,
+  saveHuntViewMode,
+  savePinnedTiles,
+  togglePinnedTile,
 } from "./board-grouping";
 
 function player(id: string, displayName: string): PlayerBadge {
@@ -58,17 +64,20 @@ describe("board-grouping", () => {
     tile("t5", 1, 1, max, "Winkt jemandem zu", false),
   ];
 
-  it("groups tiles by target, sorting pinned targets and open counts first", () => {
+  it("groups tiles by target, sorting groups and open tiles with pinned tasks first", () => {
     const groups = groupTilesByTarget(tiles, {
-      pinnedTargetIds: new Set(["u-sam"]),
+      pinnedTileIds: new Set(["t4", "t3"]),
     });
 
     expect(groups.map((g) => g.target.id)).toEqual([
-      "u-sam",
       "u-lena",
+      "u-sam",
       "u-max",
     ]);
-    expect(groups[0]?.isPinned).toBe(true);
+    expect(groups[0]?.hasPinnedTile).toBe(true);
+    expect(groups[0]?.tiles.map((t) => t.id)).toEqual(["t3", "t2"]);
+    expect(groups[1]?.hasPinnedTile).toBe(true);
+    expect(groups[2]?.hasPinnedTile).toBe(false);
     expect(groups[2]?.tiles.map((t) => t.id)).toEqual(["t5", "t1"]);
     expect(groups[2]?.capturedCount).toBe(1);
     expect(groups[2]?.openCount).toBe(1);
@@ -89,18 +98,23 @@ describe("board-grouping", () => {
     expect(byPrompt[0]?.tiles.map((t) => t.id)).toEqual(["t4"]);
   });
 
-  it("caps pinned targets at 3 by rotating out the oldest pin", () => {
+  it("toggles and persists pinned tiles per game without evicting earlier pins", () => {
+    window.localStorage.clear();
     let pins: string[] = [];
-    pins = togglePinnedTarget(pins, "a");
-    pins = togglePinnedTarget(pins, "b");
-    pins = togglePinnedTarget(pins, "c");
-    expect(pins).toEqual(["a", "b", "c"]);
+    pins = togglePinnedTile(pins, "t1");
+    pins = togglePinnedTile(pins, "t2");
+    pins = togglePinnedTile(pins, "t3");
+    pins = togglePinnedTile(pins, "t4");
+    expect(pins).toEqual(["t1", "t2", "t3", "t4"]);
 
-    pins = togglePinnedTarget(pins, "d");
-    expect(pins).toEqual(["b", "c", "d"]);
+    pins = togglePinnedTile(pins, "t3");
+    expect(pins).toEqual(["t1", "t2", "t4"]);
 
-    pins = togglePinnedTarget(pins, "c");
-    expect(pins).toEqual(["b", "d"]);
+    savePinnedTiles("game-1", pins);
+    expect(loadPinnedTiles("game-1")).toEqual(["t1", "t2", "t4"]);
+
+    savePinnedTiles("game-1", []);
+    expect(loadPinnedTiles("game-1")).toEqual([]);
   });
 
   it("aggregates completed match boards by target person", () => {
@@ -141,5 +155,44 @@ describe("board-grouping", () => {
     expect(summary[0]?.totalCount).toBe(2);
     expect(summary[0]?.entries[0]?.boardOwner.id).toBe("u-lena");
     expect(summary[0]?.entries[0]?.capture?.id).toBe("cap-t1");
+  });
+
+  it("groups open tasks across multiple active games by target buddy", () => {
+    const groups = groupActiveGamesByTarget([
+      {
+        id: "g-1",
+        title: "Freitagabend",
+        tiles: [
+          tile("t1", 0, 0, max, "Bestellt Dessert", true),
+          tile("t2", 0, 1, max, "Winkt jemandem zu", false),
+        ],
+      },
+      {
+        id: "g-2",
+        title: "Urlaub",
+        tiles: [
+          tile("t3", 0, 0, max, "Vergisst Sonnenbrille", false),
+          tile("t4", 0, 1, lena, "Lacht laut", false),
+        ],
+        pinnedTileIds: new Set(["t3"]),
+      },
+    ]);
+
+    expect(groups.map((g) => g.target.id)).toEqual(["u-max", "u-lena"]);
+    expect(groups[0]?.openCount).toBe(2);
+    expect(groups[0]?.hasPinnedTile).toBe(true);
+    expect(groups[0]?.entries.map((e) => e.tile.id)).toEqual(["t3", "t2"]);
+    expect(groups[0]?.entries[0]?.gameTitle).toBe("Urlaub");
+  });
+
+  it("persists hunt view mode including focus while keeping completed board view safe", () => {
+    window.localStorage.clear();
+    expect(loadHuntViewMode()).toBe("grid");
+    saveHuntViewMode("focus");
+    expect(loadHuntViewMode()).toBe("focus");
+    expect(loadBoardViewMode()).toBe("grid");
+    saveHuntViewMode("list");
+    expect(loadHuntViewMode()).toBe("list");
+    expect(loadBoardViewMode()).toBe("list");
   });
 });

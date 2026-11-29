@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Faster drafting: expanded all four Quick-Start starter decks to 36 unique prompts, added an "Alle Decks mischen" option, one-tap "Leere füllen & bereit", a Quick-Pick suggestion bar, an 80-character prompt limit with live counter, board-assembly duplicate avoidance, and optional drafting deadlines (`Kein Limit`, `+15 Min.`, `+1 Std.`, `+24 Std.`, or custom) with host "Offene Plätze automatisch füllen" override.
 - Target-grouped board view (`Nach Ziel`) alongside the classic Bingo board (`Brett`) and dedicated highlighted `Fokus` tab in both active games and the Home hub (plus the post-game target overview), alongside per-task focus pinning (with a symbolic pin on board tiles), instant prompt/target search, an in-game `?` rules & visibility guide, and a dismissible first-capture tip.
 - Dedicated `Collections` view (`/collections`) bringing together personal photo galleries (`Erwischt` / `Geschossen`) and unlocked rank titles.
 - Persistent in-app notification inbox (`/benachrichtigungen`) with unread badge counter, mark-read / mark-all-read controls, and deep links directly to started/completed games (`/games?id=...`) or directly into the photo inspection lightbox for new captures (`/games?id=...&capture=...`).

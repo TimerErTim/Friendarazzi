@@ -219,31 +219,18 @@ export default function CollectionsPage() {
           <h1 className="font-display text-2xl tracking-tight text-ink sm:text-3xl">
             Collections
           </h1>
-          <p className="text-sm font-medium text-secondary">
-            Alle zugänglichen Schnappschüsse, Ränge und kommenden Erfolge.
-          </p>
-        </div>
-        <div className="flex items-center gap-2 font-mono text-xs font-bold text-ink">
-          <span className="inline-flex items-center gap-1.5 rounded-sm border-2 border-strong bg-surface px-2.5 py-1.5 tabular-nums">
-            <Camera className="size-3.5" aria-hidden="true" />
-            {allItems.length} Fotos
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-sm border-2 border-strong bg-primary px-2.5 py-1.5 text-primary-foreground tabular-nums">
-            <Award className="size-3.5" aria-hidden="true" />
-            {profile.goldMedalCount} Gold
-          </span>
         </div>
       </div>
 
       <Tabs defaultValue="gallery">
         <TabsList>
           <TabsTrigger value="gallery">
-            <Camera className="size-4" aria-hidden="true" />
-            <span>Alle Fotos ({allItems.length})</span>
+            <Camera className="size-4 mr-1" aria-hidden="true" />
+            <span>Fotos ({allItems.length})</span>
           </TabsTrigger>
           <TabsTrigger value="achievements">
-            <Trophy className="size-4" aria-hidden="true" />
-            <span>Erfolge &amp; Ränge</span>
+            <Trophy className="size-4 mr-1" aria-hidden="true" />
+            <span>Erfolge</span>
           </TabsTrigger>
         </TabsList>
 

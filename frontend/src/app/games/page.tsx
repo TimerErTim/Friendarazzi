@@ -129,16 +129,6 @@ export default function GamePage() {
 
     return (
       <div className="mx-auto w-full max-w-5xl space-y-6 p-4 sm:p-6">
-        <div>
-          <h1 className="font-display text-2xl tracking-tight text-ink">
-            Lobbys &amp; Matches
-          </h1>
-          <p className="text-sm font-medium text-secondary">
-            Alle beigetretenen Lobbys, Entwürfe, laufenden Runden und
-            vergangenen Matches.
-          </p>
-        </div>
-
         {active.length > 0 ? (
           <section className="space-y-3">
             <h2 className="font-display text-lg text-ink">Laufende Runden</h2>

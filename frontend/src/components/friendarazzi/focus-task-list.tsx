@@ -74,21 +74,8 @@ export function FocusTaskList({
   }
 
   return (
-    <div className="brutal-shadow overflow-hidden rounded-md border-[2.5px] border-info bg-surface">
-      <div className="flex items-center justify-between gap-2 border-b-2 border-info bg-info/15 px-3.5 py-2">
-        <span className="inline-flex items-center gap-1.5 font-display text-xs tracking-wider text-ink uppercase">
-          <Pin
-            className="size-3.5 rotate-45 fill-info text-info"
-            aria-hidden="true"
-          />
-          <span>Fokus-Liste</span>
-        </span>
-        <span className="font-mono text-xs font-bold text-info tabular-nums">
-          {entries.length}
-        </span>
-      </div>
-
-      <ul className="divide-y divide-info/25 bg-info/5">
+    <div className="brutal-shadow-sm overflow-hidden rounded-md border-[2.5px] border-info bg-surface">
+      <ul className="divide-y divide-info/30 bg-info/5">
         {entries.map((entry) => (
           <li
             key={entry.key}
@@ -98,26 +85,19 @@ export function FocusTaskList({
               type="button"
               aria-label={`${entry.tile.targetUser.displayName}: ${entry.tile.promptText} (Foto aufnehmen)`}
               onClick={entry.onCapture}
-              className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-baseline gap-2.5 py-2 pr-1 pl-3.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
+              className="min-h-11 min-w-0 flex-1 cursor-pointer py-2.5 pr-1 pl-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
             >
-              <span
-                className="mt-1.5 size-1.5 shrink-0 self-start rounded-full bg-info"
-                aria-hidden="true"
-              />
-              <span className="min-w-0 flex-1 text-sm leading-snug text-ink">
-                <span className="font-mono text-xs font-bold text-info uppercase">
+              <span className="block text-sm leading-snug font-bold text-ink">
+                <span className="mr-1.5 inline-block rounded-[2px] border border-strong bg-primary px-1 py-0.5 font-mono text-[10px] leading-none font-bold text-primary-foreground">
                   {entry.tile.targetUser.displayName}
                 </span>
-                <span className="mx-1.5 text-secondary" aria-hidden="true">
-                  ·
-                </span>
-                <span className="font-semibold">{entry.tile.promptText}</span>
-                {entry.gameTitle ? (
-                  <span className="ml-1.5 font-mono text-[11px] font-medium text-secondary">
-                    ({entry.gameTitle})
-                  </span>
-                ) : null}
+                {entry.tile.promptText}
               </span>
+              {entry.gameTitle ? (
+                <span className="mt-0.5 block truncate font-mono text-[11px] font-semibold text-secondary">
+                  {entry.gameTitle}
+                </span>
+              ) : null}
             </button>
 
             <button

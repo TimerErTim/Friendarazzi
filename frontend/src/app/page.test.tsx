@@ -262,7 +262,7 @@ describe("HomePage", () => {
     expect(
       screen.getByRole("heading", { name: "Fokus (2)" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Fokus-Liste")).toBeInTheDocument();
+    expect(screen.queryByText("Fokus-Liste")).not.toBeInTheDocument();
     expect(screen.getByText("Bestellt Espresso")).toBeInTheDocument();
     expect(screen.getByText("Vergisst Sonnenbrille")).toBeInTheDocument();
 

@@ -173,7 +173,7 @@ describe("ActivePlayPhase", () => {
     );
 
     fireEvent.click(screen.getByRole("radio", { name: "Fokus-Liste" }));
-    expect(screen.getByText("Fokus-Liste")).toBeInTheDocument();
+    expect(screen.queryByText("Fokus-Liste")).not.toBeInTheDocument();
     expect(screen.getByText("Trinkt Wasser")).toBeInTheDocument();
     expect(
       screen.getByRole("button", {

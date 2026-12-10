@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Bootstrap the mail server on the VPS: one submission account, and a DKIM key per domain.
+# Bootstrap the mail server on the VPS: Fail2Ban allowlist, submission account, and a DKIM key per domain.
 #
 # Run this on the VPS as the deploy account, from the repository checkout:
 #
@@ -18,11 +18,14 @@ source "$repo_root/deploy/layout.env"
 
 host_root="${FRIENDARAZZI_HOST_ROOT:-$VPS_HOST_ROOT_DEFAULT}"
 repo_dir="$host_root/$VPS_REPO_DIRNAME"
+data_dir="$host_root/$VPS_DATA_DIRNAME"
 secrets_dir="$host_root/$VPS_SECRETS_DIRNAME"
 state_dir="$host_root/$VPS_STATE_DIRNAME"
 env_file="$host_root/.env"
 mail_env="$secrets_dir/mail.env"
 deploy_env="$state_dir/deploy.env"
+mail_config_dir="$data_dir/mail/mail-config"
+fail2ban_jail_file="$mail_config_dir/fail2ban-jail.cf"
 
 [[ -f "$env_file" ]] || { echo "Missing $env_file" >&2; exit 2; }
 [[ -f "$mail_env" ]] || { echo "Missing $mail_env" >&2; exit 2; }
@@ -62,7 +65,32 @@ echo "   submission user  : ${user}"
 echo "   envelope sender  : ${sender:-<unset>}"
 echo
 
+echo "== Fail2Ban allowlist"
+if [[ -s "$fail2ban_jail_file" ]]; then
+  echo "   ${fail2ban_jail_file} already exists; left untouched."
+else
+  mkdir -p "$mail_config_dir"
+  cat <<'EOF' > "$fail2ban_jail_file"
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1 backend
+EOF
+  chmod 0644 "$fail2ban_jail_file"
+  echo "   wrote ${fail2ban_jail_file} (ignores loopback and backend container)"
+fi
+echo
+
 "${compose[@]}" up -d mailserver
+
+if "${compose[@]}" exec -T mailserver sh -c '
+  test -s /tmp/docker-mailserver/fail2ban-jail.cf &&
+  ! cmp -s /tmp/docker-mailserver/fail2ban-jail.cf /etc/fail2ban/jail.d/user-jail.local 2>/dev/null
+'; then
+  "${compose[@]}" exec -T mailserver cp /tmp/docker-mailserver/fail2ban-jail.cf /etc/fail2ban/jail.d/user-jail.local
+  if "${compose[@]}" exec -T mailserver fail2ban-client ping >/dev/null 2>&1; then
+    "${compose[@]}" exec -T mailserver fail2ban-client reload >/dev/null
+    echo "   reloaded Fail2Ban with ${fail2ban_jail_file}"
+  fi
+fi
 
 echo "== Submission account"
 if "${compose[@]}" exec -T mailserver setup email list 2>/dev/null | grep -Fxq "* ${user}"; then

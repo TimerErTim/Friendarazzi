@@ -170,6 +170,8 @@ The mail server runs unconditionally in `compose.yaml` (MVP registration and pas
    cd /opt/friendarazzi/repo && bash tasks/scripts/mail-bootstrap.sh
    ```
 
+   This creates the submission account, the DKIM key, and `/opt/friendarazzi/data/mail/mail-config/fail2ban-jail.cf` (`ignoreip = 127.0.0.1/8 ::1 backend`) so Fail2Ban never bans the `backend` container while still protecting against external IPv4/IPv6 traffic arriving via `172.18.0.1`.
+
 3. Publish the printed `MX`, `SPF`, `DKIM`, `DMARC`, and provider `PTR` records.
 4. `GET /api/health/mail` probes SMTP submission in the background without blocking API startup (`GET /api/health` stays `OK`); `deploy:vps` waits for `/api/health/mail` to report `Ok` before ending maintenance mode.
 

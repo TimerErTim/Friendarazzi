@@ -22,6 +22,7 @@ use lettre::{
         header::{ContentType, Header, HeaderName, HeaderValue},
     },
     transport::smtp::{
+        AsyncSmtpTransportBuilder, PoolConfig,
         authentication::Credentials,
         client::{Tls, TlsParameters},
     },
@@ -99,6 +100,7 @@ fn prüfe_zugangsdaten(konfiguration: &SmtpKonfiguration) -> ResultReport<(), Ma
 pub struct SmtpMailSender {
     konfiguration: SmtpKonfiguration,
     transport: AsyncSmtpTransport<Tokio1Executor>,
+    probe_transport: AsyncSmtpTransport<Tokio1Executor>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,42 +120,53 @@ impl Header for ListUnsubscribeHeader {
     }
 }
 
+fn baue_transport_builder(
+    konfiguration: &SmtpKonfiguration,
+) -> ResultReport<AsyncSmtpTransportBuilder, MailError> {
+    let mut builder = match konfiguration.verschlüsselung {
+        Verschlüsselung::Klar => {
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(konfiguration.host.clone())
+                .port(konfiguration.port)
+        }
+        Verschlüsselung::StartTls => {
+            // Built explicitly rather than with `starttls_relay` so the port stays
+            // caller-supplied; the certificate is verified against `host`, which for a
+            // TLS relay must therefore be the name the certificate is issued for.
+            let builder =
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(konfiguration.host.clone())
+                    .tls(Tls::Required(tls_parameter(konfiguration)?));
+            builder.port(konfiguration.port)
+        }
+        Verschlüsselung::Implizit => {
+            let builder =
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(konfiguration.host.clone())
+                    .tls(Tls::Wrapper(tls_parameter(konfiguration)?));
+            builder.port(konfiguration.port)
+        }
+    };
+
+    if let (Some(benutzer), Some(passwort)) = (
+        konfiguration.benutzername.clone(),
+        konfiguration.passwort.clone(),
+    ) {
+        builder = builder.credentials(Credentials::new(benutzer, passwort));
+    }
+
+    Ok(builder)
+}
+
 impl SmtpMailSender {
     /// Build the transport once and reuse its connection pool across sends.
     pub fn neu(konfiguration: SmtpKonfiguration) -> ResultReport<Self, MailError> {
-        let mut builder = match konfiguration.verschlüsselung {
-            Verschlüsselung::Klar => {
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(konfiguration.host.clone())
-                    .port(konfiguration.port)
-            }
-            Verschlüsselung::StartTls => {
-                // Built explicitly rather than with `starttls_relay` so the port stays
-                // caller-supplied; the certificate is verified against `host`, which for a
-                // TLS relay must therefore be the name the certificate is issued for.
-                let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(
-                    konfiguration.host.clone(),
-                )
-                .tls(Tls::Required(tls_parameter(&konfiguration)?));
-                builder.port(konfiguration.port)
-            }
-            Verschlüsselung::Implizit => {
-                let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(
-                    konfiguration.host.clone(),
-                )
-                .tls(Tls::Wrapper(tls_parameter(&konfiguration)?));
-                builder.port(konfiguration.port)
-            }
-        };
-
-        if let (Some(benutzer), Some(passwort)) = (
-            konfiguration.benutzername.clone(),
-            konfiguration.passwort.clone(),
-        ) {
-            builder = builder.credentials(Credentials::new(benutzer, passwort));
-        }
+        let transport = baue_transport_builder(&konfiguration)?.build();
+        // Health probes must not pool connections: repeated NOOPs on one session hit Postfix error limits and Fail2Ban.
+        let probe_transport = baue_transport_builder(&konfiguration)?
+            .pool_config(PoolConfig::new().max_size(0))
+            .build();
 
         Ok(Self {
-            transport: builder.build(),
+            transport,
+            probe_transport,
             konfiguration,
         })
     }
@@ -224,7 +237,7 @@ impl MailSender for SmtpMailSender {
     /// recipient, so a deployment can report whether mail works before anyone registers.
     async fn prüfe_verbindung(&self) -> ResultReport<(), MailError> {
         prüfe_zugangsdaten(&self.konfiguration)?;
-        self.transport
+        self.probe_transport
             .test_connection()
             .await
             .map_err(IntoReport::into_report)

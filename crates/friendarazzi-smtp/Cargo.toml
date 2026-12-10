@@ -17,7 +17,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 pollster = { version = "0.4.0", features = ["macro"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 test-log = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }

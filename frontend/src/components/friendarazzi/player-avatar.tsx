@@ -63,9 +63,6 @@ export function PlayerAvatar({
           <AuthenticatedImage
             storageKey={user.avatarStorageKey}
             alt={user.displayName}
-            placeholderVariant="compact"
-            loadingLabel={`Profilbild von ${user.displayName} wird geladen …`}
-            fallback={<span>{initialsFor(user.displayName)}</span>}
             className="h-full w-full"
           />
         ) : (

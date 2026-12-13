@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Account screens for registration, sign-in, and password recovery.
 
 ### Changed
-- Image displays across boards, galleries, live feeds, timelines, player avatars, the photo lightbox, and capture upload previews now show Neubrutalist loading placeholders while photos fetch and decode.
+- Image displays now show a loading placeholder while photos fetch and decode.
 - Grid size pickers now label sizes consistently (`Abend (9 Felder)`, `Mittel (16 Felder)`, `Wochen (25 Felder)`), game notification toggles are labelled consistently (`Benachrichtigungen` / `Stumm`), all remaining UI copy uses informal German (`Du`), and background polling pauses while browser tabs are hidden.
 - Prompt submissions and Quick-Start starter decks are now formulated target-agnostically (removing `{name}` prefixes and updating drafting placeholders), while associating prompts with their target player cleanly through the UI across drafting cards, capture feeds, and gallery cards.
 - The live capture feed now shows the newest captures first and includes the capture date alongside the time.

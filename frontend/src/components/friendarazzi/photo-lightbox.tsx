@@ -52,7 +52,7 @@ export function PhotoLightbox({
         </DialogHeader>
 
         {/* Single framed viewport around the photo */}
-        <div className="brutal-shadow-sm overflow-hidden rounded-md border-2 border-strong bg-surface-muted">
+        <div className="brutal-shadow-sm grid min-h-56 overflow-hidden rounded-md border-2 border-strong bg-surface-muted">
           <AuthenticatedImage
             storageKey={
               capture.isBlurred

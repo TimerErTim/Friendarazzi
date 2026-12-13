@@ -208,7 +208,8 @@ export function TargetGroupedBoard({
                       <AuthenticatedImage
                         storageKey={tile.imageStorageKey}
                         alt={tile.promptText}
-                        className="h-full w-full object-cover"
+                        placeholderVariant="compact"
+                        className="h-full w-full"
                       />
                     </div>
                     <p className="min-w-0 flex-1 text-sm leading-snug font-bold text-ink">
@@ -386,7 +387,8 @@ export function MatchTargetOverview({
                       <AuthenticatedImage
                         storageKey={tile.imageStorageKey}
                         alt={tile.promptText}
-                        className="h-full w-full object-cover"
+                        placeholderVariant="compact"
+                        className="h-full w-full"
                       />
                     </div>
                   ) : null}

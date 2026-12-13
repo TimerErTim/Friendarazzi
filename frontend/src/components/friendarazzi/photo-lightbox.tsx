@@ -60,8 +60,12 @@ export function PhotoLightbox({
                 : (capture.imageStorageKey ?? capture.thumbnailStorageKey)
             }
             alt={capture.promptText ?? "Beweisfoto"}
+            fit="contain"
             blurred={capture.isBlurred}
-            className="max-h-[60vh] w-full object-contain"
+            placeholderVariant="labeled"
+            loadingLabel="Foto wird geladen …"
+            className="max-h-[60vh] w-full"
+            loadingClassName="min-h-64 sm:min-h-80"
           />
         </div>
 

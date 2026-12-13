@@ -381,6 +381,7 @@ export function ActivePlayPhase({
                       }
                       alt={item.promptText ?? "Teaser"}
                       blurred={item.isBlurred}
+                      placeholderVariant="compact"
                       className="h-full w-full"
                     />
                   </div>

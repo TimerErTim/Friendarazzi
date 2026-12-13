@@ -1,12 +1,13 @@
 "use client";
 
-import { Pin, Upload } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CameraOff, Pin, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "@/api/errors";
 import type { BoardTileView } from "@/api/friendarazzi-api";
 import { useFriendarazziMutations } from "@/api/hooks";
 import { CaptureUploadControl } from "@/components/friendarazzi/capture-upload-control";
+import { ImageLoadingPlaceholder } from "@/components/friendarazzi/media-image";
 import { PlayerAvatar } from "@/components/friendarazzi/player-avatar";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,14 @@ export function CaptureTileDialog({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isPreparingUpload, setIsPreparingUpload] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [loadedPreviewUrl, setLoadedPreviewUrl] = useState<string | null>(null);
+  const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
+  const previewImgRef = useRef<HTMLImageElement | null>(null);
+
+  const isPreviewDecoded =
+    Boolean(previewUrl) && loadedPreviewUrl === previewUrl;
+  const hasPreviewError =
+    Boolean(previewUrl) && failedPreviewUrl === previewUrl;
 
   const tileId = tile?.id ?? null;
 
@@ -60,6 +69,17 @@ export function CaptureTileDialog({
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [selectedFile]);
+
+  useEffect(() => {
+    if (
+      previewUrl &&
+      previewImgRef.current &&
+      previewImgRef.current.complete &&
+      previewImgRef.current.naturalWidth > 0
+    ) {
+      setLoadedPreviewUrl(previewUrl);
+    }
+  }, [previewUrl]);
 
   const isUploading = isPreparingUpload || mutations.submitCapture.isPending;
 
@@ -155,12 +175,42 @@ export function CaptureTileDialog({
           {previewUrl ? (
             <div className="space-y-2">
               <div className="brutal-shadow-sm overflow-hidden rounded-md border-2 border-strong bg-surface p-1.5">
-                {/* biome-ignore lint/performance/noImgElement: local File preview blob URL */}
-                <img
-                  src={previewUrl}
-                  alt="Vorschau"
-                  className="max-h-72 w-full rounded-sm object-contain"
-                />
+                {hasPreviewError ? (
+                  <div className="flex min-h-36 flex-col items-center justify-center gap-2 rounded-sm bg-surface-muted p-4 text-center text-secondary">
+                    <CameraOff className="size-5" aria-hidden="true" />
+                    <p className="text-xs font-medium">
+                      Vorschau nicht verfügbar — Foto kann trotzdem hochgeladen
+                      werden.
+                    </p>
+                  </div>
+                ) : (
+                  <div
+                    className={cn(
+                      "relative overflow-hidden rounded-sm bg-surface-muted",
+                      !isPreviewDecoded && "min-h-48",
+                    )}
+                  >
+                    {/* biome-ignore lint/performance/noImgElement: local File preview blob URL */}
+                    <img
+                      ref={previewImgRef}
+                      src={previewUrl}
+                      alt="Vorschau"
+                      onLoad={() => setLoadedPreviewUrl(previewUrl)}
+                      onError={() => setFailedPreviewUrl(previewUrl)}
+                      className={cn(
+                        "block max-h-72 w-full rounded-sm object-contain transition-opacity duration-150",
+                        isPreviewDecoded ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                    {!isPreviewDecoded ? (
+                      <ImageLoadingPlaceholder
+                        variant="labeled"
+                        label="Vorschau wird geladen …"
+                        className="absolute inset-0 z-10"
+                      />
+                    ) : null}
+                  </div>
+                )}
               </div>
               <Button
                 type="button"

@@ -105,6 +105,7 @@ export function GameTimeline({
                             cap.imageStorageKey ?? cap.thumbnailStorageKey
                           }
                           alt={cap.promptText ?? "Capture"}
+                          placeholderVariant="compact"
                           className="h-full w-full"
                         />
                       </span>

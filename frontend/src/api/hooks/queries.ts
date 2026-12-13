@@ -149,22 +149,35 @@ export function useMediaObjectUrl(storageKey: string | null | undefined) {
     retry: false,
   });
 
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [resolved, setResolved] = useState<{
+    blob: Blob;
+    url: string;
+  } | null>(null);
   useEffect(() => {
-    if (!query.data) {
-      setObjectUrl(null);
+    const blob = query.data;
+    if (!blob) {
+      setResolved(null);
       return;
     }
-    const url = URL.createObjectURL(query.data);
-    setObjectUrl(url);
+    const url = URL.createObjectURL(blob);
+    setResolved({ blob, url });
     return () => {
       URL.revokeObjectURL(url);
     };
   }, [query.data]);
 
+  const hasKey = Boolean(storageKey);
+  const url = query.data && resolved?.blob === query.data ? resolved.url : null;
+  const isWaitingForAuth = hasKey && phase.status === "checking";
+  const isCreatingUrl = Boolean(query.data) && !url;
+
   return {
-    url: objectUrl,
-    isLoading: query.isLoading,
+    url,
+    isLoading:
+      hasKey &&
+      (isWaitingForAuth ||
+        (phase.status === "authenticated" && query.isPending) ||
+        isCreatingUrl),
     isError: query.isError,
   };
 }

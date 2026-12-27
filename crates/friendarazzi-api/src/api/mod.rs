@@ -1,6 +1,7 @@
 //! Typed facade between HTTP and use cases.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -21,9 +22,11 @@ use friendarazzi_core::{
         BenachrichtigungUseCaseError, BenachrichtigungsEinstellungenAktualisieren, BenutzerLöschen,
         BenutzerLöschenFehler, CaptureUseCaseError, EmailBestätigen, EmailBestätigenFehler,
         EmailBestätigungErneutSenden, EmailBestätigungSendenFehler, Erneuerung, ErneuerungFehler,
-        GameUseCaseError, LockDraftPrompts, PasswortVergessen, PasswortVergessenFehler,
-        PasswortWiederherstellen, PasswortWiederherstellenFehler, ProfileUseCaseError,
-        Registrieren, RegistrierenFehler, SessionAusgestellt, StartDrafting, SubmitCapture,
+        GameUseCaseError, LockDraftPrompts, OidcCallbackOutcome, OidcCompleteCallback,
+        OidcStartAuth, OidcStarted, OidcUseCaseError, PasswortErstmaligSetzenFehler,
+        PasswortVergessen, PasswortVergessenFehler, PasswortWiederherstellen,
+        PasswortWiederherstellenFehler, ProfileUseCaseError, Registrieren, RegistrierenFehler,
+        SessionAusgestellt, StartDrafting, SubmitCapture, UnlinkExternalIdentity,
         UnlockDraftPrompts, UploadAvatar, is_user_verified,
     },
 };
@@ -36,9 +39,9 @@ use self::errors::{GameReadError, MediaReadError, NotificationReadError, Profile
 use crate::schema::{
     AuthenticatedBenutzer, BoardTileView, BoardView, BuildVersion, CaptureFeedItem, CaptureOutcome,
     DraftTargetQuota, GalleryGameGroup, GameDetail, GameInvitePreview, GameSummary, GridCoordinate,
-    NotificationPreferences, NotificationView, NotificationsInbox, PlayerBadge,
-    PromptSubmissionView, StarterDeck, SuperlativeKind, SuperlativeView, UnsubscribeOutcome,
-    UserGallery, UserProfile,
+    LinkedExternalIdentity, LoginMethodsResponse, NotificationPreferences, NotificationView,
+    NotificationsInbox, OidcProviderItem, OidcProvidersResponse, PlayerBadge, PromptSubmissionView,
+    StarterDeck, SuperlativeKind, SuperlativeView, UnsubscribeOutcome, UserGallery, UserProfile,
 };
 
 #[derive(Clone)]
@@ -1043,6 +1046,186 @@ impl FriendarazziAppApi {
         anfrage: requests::BenutzerLoeschungRequest,
     ) -> ResultReport<(), BenutzerLöschenFehler> {
         let use_case: BenutzerLöschen = anfrage.in_use_case()?;
+        self.app.execute(auth, use_case).await
+    }
+
+    pub async fn oidc_providers(&self) -> OidcProvidersResponse {
+        let providers = self
+            .app
+            .execute_fn(AuthContext::Anonymous, async |ctx| {
+                Ok::<_, Report<std::convert::Infallible>>(
+                    ctx.oidc_client()
+                        .configured_providers()
+                        .into_iter()
+                        .map(OidcProviderItem::from)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .await
+            .expect("reading configured OIDC providers is infallible");
+        OidcProvidersResponse { providers }
+    }
+
+    pub async fn oidc_start_login(
+        &self,
+        provider_raw: &str,
+        anfrage: requests::StartOidcLoginRequest,
+        client_ip: IpAddr,
+    ) -> ResultReport<OidcStarted, OidcUseCaseError> {
+        let provider_id = domain::konto::OidcProviderId::parse(provider_raw)
+            .change_context(OidcUseCaseError::ProviderNotConfigured)?;
+        self.app
+            .execute(
+                AuthContext::Anonymous,
+                OidcStartAuth {
+                    provider_id,
+                    mode: domain::konto::OidcFlowMode::Login,
+                    return_to: anfrage.next,
+                    client_ip,
+                },
+            )
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn oidc_complete_callback(
+        &self,
+        provider_raw: &str,
+        code: Option<String>,
+        state: Option<String>,
+        binding_token: Option<String>,
+        provider_error: Option<String>,
+        display_name_hint: Option<String>,
+        client_ip: IpAddr,
+    ) -> ResultReport<OidcCallbackOutcome, OidcUseCaseError> {
+        let provider_id = domain::konto::OidcProviderId::parse(provider_raw)
+            .change_context(OidcUseCaseError::ProviderNotConfigured)?;
+        self.app
+            .execute(
+                AuthContext::Anonymous,
+                OidcCompleteCallback {
+                    provider_id,
+                    code,
+                    state,
+                    binding_token,
+                    provider_error,
+                    display_name_hint,
+                    client_ip,
+                },
+            )
+            .await
+    }
+
+    pub async fn oidc_exchange(
+        &self,
+        anfrage: requests::OidcExchangeRequest,
+        client_ip: IpAddr,
+    ) -> ResultReport<SessionAusgestellt, OidcUseCaseError> {
+        let use_case = anfrage.in_use_case(client_ip)?;
+        self.app.execute(AuthContext::Anonymous, use_case).await
+    }
+
+    pub async fn login_methods(
+        &self,
+        auth: AuthContext,
+    ) -> ResultReport<LoginMethodsResponse, ProfileReadError> {
+        self.app
+            .execute_fn(auth, async move |ctx| {
+                let benutzer_id = ctx
+                    .auth()
+                    .require_benutzer_id()
+                    .change_context(ProfileReadError::Unauthorized)?;
+                let providers: Vec<OidcProviderItem> = ctx
+                    .oidc_client()
+                    .configured_providers()
+                    .into_iter()
+                    .map(OidcProviderItem::from)
+                    .collect();
+                let display_by_id: HashMap<String, String> = providers
+                    .iter()
+                    .map(|p| (p.id.clone(), p.display_name.clone()))
+                    .collect();
+
+                let uow = ctx
+                    .enter()
+                    .await
+                    .change_context(ProfileReadError::Persistence)?;
+                let res = async {
+                    let konten = uow
+                        .konten()
+                        .find_by_benutzer(benutzer_id)
+                        .await
+                        .map_err(IntoReport::into_report)
+                        .change_context(ProfileReadError::Persistence)?;
+                    let identities = uow
+                        .external_identities()
+                        .find_by_benutzer(benutzer_id)
+                        .await
+                        .map_err(IntoReport::into_report)
+                        .change_context(ProfileReadError::Persistence)?;
+                    let external_identities = identities
+                        .into_iter()
+                        .map(|row| {
+                            let id_str = row.provider_id().as_str().to_owned();
+                            let provider_display_name = display_by_id
+                                .get(&id_str)
+                                .cloned()
+                                .unwrap_or_else(|| id_str.clone());
+                            LinkedExternalIdentity {
+                                id: row.id().0,
+                                provider_id: id_str,
+                                provider_display_name,
+                                provider_email: row
+                                    .provider_email()
+                                    .map(|e| AsRef::<str>::as_ref(e).to_owned()),
+                                created_at: row.created_at(),
+                            }
+                        })
+                        .collect();
+                    Ok::<_, Report<ProfileReadError>>(LoginMethodsResponse {
+                        has_password: !konten.is_empty(),
+                        external_identities,
+                        available_providers: providers,
+                    })
+                }
+                .await;
+                uow.finish(res, ProfileReadError::Persistence).await
+            })
+            .await
+    }
+
+    pub async fn oidc_start_account_action(
+        &self,
+        auth: AuthContext,
+        provider_raw: &str,
+        anfrage: requests::StartOidcAccountActionRequest,
+        client_ip: IpAddr,
+    ) -> ResultReport<OidcStarted, OidcUseCaseError> {
+        let benutzer_id = auth
+            .require_benutzer_id()
+            .change_context(OidcUseCaseError::Unauthorized)?;
+        let provider_id = domain::konto::OidcProviderId::parse(provider_raw)
+            .change_context(OidcUseCaseError::ProviderNotConfigured)?;
+        let use_case = anfrage.in_use_case(provider_id, benutzer_id, client_ip);
+        self.app.execute(auth, use_case).await
+    }
+
+    pub async fn unlink_external_identity(
+        &self,
+        auth: AuthContext,
+        identity_id: domain::konto::ExternalIdentityId,
+    ) -> ResultReport<(), OidcUseCaseError> {
+        self.app
+            .execute(auth, UnlinkExternalIdentity { identity_id })
+            .await
+    }
+
+    pub async fn set_initial_password(
+        &self,
+        auth: AuthContext,
+        anfrage: requests::SetInitialPasswordRequest,
+    ) -> ResultReport<(), PasswortErstmaligSetzenFehler> {
+        let use_case = anfrage.in_use_case()?;
         self.app.execute(auth, use_case).await
     }
 

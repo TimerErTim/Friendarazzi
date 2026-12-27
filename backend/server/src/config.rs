@@ -20,6 +20,19 @@ pub enum ConfigError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenericOidcProviderConfig {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub issuer_url: String,
+    pub client_id: String,
+    pub client_secret: String,
+    #[serde(default)]
+    pub scopes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServerConfig {
     pub bind_address: String,
@@ -52,6 +65,21 @@ pub struct ServerConfig {
     pub otlp_stream_name: String,
     /// OpenTelemetry `service.name` resource attribute.
     pub otel_service_name: String,
+    pub oidc_google_client_id: Option<String>,
+    pub oidc_google_client_secret: Option<String>,
+    pub oidc_apple_client_id: Option<String>,
+    pub oidc_apple_team_id: Option<String>,
+    pub oidc_apple_key_id: Option<String>,
+    pub oidc_apple_private_key_path: Option<PathBuf>,
+    pub oidc_apple_private_key_pem: Option<String>,
+    pub oidc_generic_id: Option<String>,
+    pub oidc_generic_display_name: Option<String>,
+    pub oidc_generic_issuer: Option<String>,
+    pub oidc_generic_client_id: Option<String>,
+    pub oidc_generic_client_secret: Option<String>,
+    pub oidc_generic_scopes: Option<String>,
+    /// Multi-provider generic OIDC configurations (`oidcProviders` JSON / `FRIENDARAZZI_OIDC_PROVIDERS`).
+    pub oidc_providers: Vec<GenericOidcProviderConfig>,
 }
 
 impl Default for ServerConfig {
@@ -78,7 +106,117 @@ impl Default for ServerConfig {
             otlp_password: None,
             otlp_stream_name: "friendarazzi_traces".into(),
             otel_service_name: "friendarazzi-server".into(),
+            oidc_google_client_id: None,
+            oidc_google_client_secret: None,
+            oidc_apple_client_id: None,
+            oidc_apple_team_id: None,
+            oidc_apple_key_id: None,
+            oidc_apple_private_key_path: None,
+            oidc_apple_private_key_pem: None,
+            oidc_generic_id: None,
+            oidc_generic_display_name: None,
+            oidc_generic_issuer: None,
+            oidc_generic_client_id: None,
+            oidc_generic_client_secret: None,
+            oidc_generic_scopes: None,
+            oidc_providers: Vec::new(),
         }
+    }
+}
+
+impl ServerConfig {
+    /// Collect and validate generic OIDC providers (env single-provider + JSON list).
+    pub fn validate_and_collect_generic_oidc(
+        &self,
+    ) -> Result<Vec<GenericOidcProviderConfig>, String> {
+        fn non_empty(v: &Option<String>) -> Option<&str> {
+            v.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        }
+
+        let google_set = [
+            non_empty(&self.oidc_google_client_id).is_some(),
+            non_empty(&self.oidc_google_client_secret).is_some(),
+        ];
+        if google_set.iter().any(|&b| b) && !google_set.iter().all(|&b| b) {
+            return Err("Google OIDC requires both client ID and client secret".to_owned());
+        }
+
+        let apple_key_present = non_empty(&self.oidc_apple_private_key_pem).is_some()
+            || self
+                .oidc_apple_private_key_path
+                .as_deref()
+                .is_some_and(|p| {
+                    !p.as_os_str().is_empty() && !p.to_string_lossy().trim().is_empty()
+                });
+        let apple_set = [
+            non_empty(&self.oidc_apple_client_id).is_some(),
+            non_empty(&self.oidc_apple_team_id).is_some(),
+            non_empty(&self.oidc_apple_key_id).is_some(),
+            apple_key_present,
+        ];
+        if apple_set.iter().any(|&b| b) && !apple_set.iter().all(|&b| b) {
+            return Err(
+                "Apple OIDC requires client_id, team_id, key_id, and private key".to_owned(),
+            );
+        }
+
+        let mut providers = Vec::new();
+        let single_present = [
+            non_empty(&self.oidc_generic_id).is_some(),
+            non_empty(&self.oidc_generic_issuer).is_some(),
+            non_empty(&self.oidc_generic_client_id).is_some(),
+            non_empty(&self.oidc_generic_client_secret).is_some(),
+        ];
+        let single_optional = non_empty(&self.oidc_generic_display_name).is_some()
+            || non_empty(&self.oidc_generic_scopes).is_some();
+        if (single_present.iter().any(|&b| b) || single_optional)
+            && !single_present.iter().all(|&b| b)
+        {
+            return Err(
+                "Generic OIDC requires id, issuer, client_id, and client_secret".to_owned(),
+            );
+        }
+        if single_present.iter().all(|&b| b) {
+            providers.push(GenericOidcProviderConfig {
+                id: non_empty(&self.oidc_generic_id).unwrap().to_owned(),
+                display_name: non_empty(&self.oidc_generic_display_name).map(str::to_owned),
+                issuer_url: non_empty(&self.oidc_generic_issuer).unwrap().to_owned(),
+                client_id: non_empty(&self.oidc_generic_client_id).unwrap().to_owned(),
+                client_secret: non_empty(&self.oidc_generic_client_secret)
+                    .unwrap()
+                    .to_owned(),
+                scopes: non_empty(&self.oidc_generic_scopes).map(str::to_owned),
+            });
+        }
+        providers.extend(self.oidc_providers.iter().cloned());
+
+        let mut seen = std::collections::HashSet::new();
+        for entry in &mut providers {
+            entry.id = entry.id.trim().to_owned();
+            entry.issuer_url = entry.issuer_url.trim().to_owned();
+            entry.client_id = entry.client_id.trim().to_owned();
+            entry.client_secret = entry.client_secret.trim().to_owned();
+            if entry.id.is_empty()
+                || entry.issuer_url.is_empty()
+                || entry.client_id.is_empty()
+                || entry.client_secret.is_empty()
+            {
+                return Err(
+                    "Each generic OIDC provider requires id, issuerUrl, clientId, and clientSecret"
+                        .to_owned(),
+                );
+            }
+            if matches!(entry.id.as_str(), "google" | "apple") {
+                return Err(format!(
+                    "generic OIDC provider id `{}` collides with built-in provider",
+                    entry.id
+                ));
+            }
+            if !seen.insert(entry.id.clone()) {
+                return Err(format!("duplicate generic OIDC provider id `{}`", entry.id));
+            }
+        }
+        Ok(providers)
     }
 }
 
@@ -202,6 +340,62 @@ pub struct Cli {
     /// OpenTelemetry `service.name` resource attribute
     #[arg(long, global = true, env = "FRIENDARAZZI_OTEL_SERVICE_NAME")]
     pub otel_service_name: Option<String>,
+
+    /// Google OIDC client ID
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GOOGLE_CLIENT_ID")]
+    pub oidc_google_client_id: Option<String>,
+
+    /// Google OIDC client secret
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GOOGLE_CLIENT_SECRET")]
+    pub oidc_google_client_secret: Option<String>,
+
+    /// Apple Services ID (OIDC client ID)
+    #[arg(long, env = "FRIENDARAZZI_OIDC_APPLE_CLIENT_ID")]
+    pub oidc_apple_client_id: Option<String>,
+
+    /// Apple Developer Team ID
+    #[arg(long, env = "FRIENDARAZZI_OIDC_APPLE_TEAM_ID")]
+    pub oidc_apple_team_id: Option<String>,
+
+    /// Apple Sign In Key ID
+    #[arg(long, env = "FRIENDARAZZI_OIDC_APPLE_KEY_ID")]
+    pub oidc_apple_key_id: Option<String>,
+
+    /// Path to Apple Sign In PKCS#8 private key PEM file
+    #[arg(long, env = "FRIENDARAZZI_OIDC_APPLE_PRIVATE_KEY_PATH")]
+    pub oidc_apple_private_key_path: Option<PathBuf>,
+
+    /// Inline Apple Sign In PKCS#8 private key PEM
+    #[arg(long, env = "FRIENDARAZZI_OIDC_APPLE_PRIVATE_KEY_PEM")]
+    pub oidc_apple_private_key_pem: Option<String>,
+
+    /// Generic OIDC provider slug
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GENERIC_ID")]
+    pub oidc_generic_id: Option<String>,
+
+    /// Generic OIDC provider display name
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GENERIC_DISPLAY_NAME")]
+    pub oidc_generic_display_name: Option<String>,
+
+    /// Generic OIDC issuer URL
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GENERIC_ISSUER")]
+    pub oidc_generic_issuer: Option<String>,
+
+    /// Generic OIDC client ID
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GENERIC_CLIENT_ID")]
+    pub oidc_generic_client_id: Option<String>,
+
+    /// Generic OIDC client secret
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GENERIC_CLIENT_SECRET")]
+    pub oidc_generic_client_secret: Option<String>,
+
+    /// Generic OIDC space-separated scopes
+    #[arg(long, env = "FRIENDARAZZI_OIDC_GENERIC_SCOPES")]
+    pub oidc_generic_scopes: Option<String>,
+
+    /// JSON array of generic OIDC provider configurations
+    #[arg(long, env = "FRIENDARAZZI_OIDC_PROVIDERS")]
+    pub oidc_providers: Option<String>,
 }
 
 pub fn load() -> Result<(ServerConfig, Cli), ConfigError> {
@@ -217,7 +411,7 @@ fn resolve_ref(cli: &Cli) -> Result<ServerConfig, ConfigError> {
         .clone()
         .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE));
     let file = load_file(&path, explicit)?;
-    Ok(overlay(file, cli))
+    overlay(file, cli)
 }
 
 fn load_file(path: &Path, explicit: bool) -> Result<ServerConfig, ConfigError> {
@@ -260,7 +454,7 @@ fn load_file(path: &Path, explicit: bool) -> Result<ServerConfig, ConfigError> {
     }
 }
 
-fn overlay(mut config: ServerConfig, cli: &Cli) -> ServerConfig {
+fn overlay(mut config: ServerConfig, cli: &Cli) -> Result<ServerConfig, ConfigError> {
     if let Some(bind_address) = &cli.bind_address {
         config.bind_address = bind_address.clone();
     }
@@ -324,7 +518,59 @@ fn overlay(mut config: ServerConfig, cli: &Cli) -> ServerConfig {
     if let Some(otel_service_name) = &cli.otel_service_name {
         config.otel_service_name = otel_service_name.clone();
     }
-    config
+    if cli.oidc_google_client_id.is_some() {
+        config.oidc_google_client_id = cli.oidc_google_client_id.clone();
+    }
+    if cli.oidc_google_client_secret.is_some() {
+        config.oidc_google_client_secret = cli.oidc_google_client_secret.clone();
+    }
+    if cli.oidc_apple_client_id.is_some() {
+        config.oidc_apple_client_id = cli.oidc_apple_client_id.clone();
+    }
+    if cli.oidc_apple_team_id.is_some() {
+        config.oidc_apple_team_id = cli.oidc_apple_team_id.clone();
+    }
+    if cli.oidc_apple_key_id.is_some() {
+        config.oidc_apple_key_id = cli.oidc_apple_key_id.clone();
+    }
+    if cli.oidc_apple_private_key_path.is_some() {
+        config.oidc_apple_private_key_path = cli.oidc_apple_private_key_path.clone();
+    }
+    if cli.oidc_apple_private_key_pem.is_some() {
+        config.oidc_apple_private_key_pem = cli.oidc_apple_private_key_pem.clone();
+    }
+    if cli.oidc_generic_id.is_some() {
+        config.oidc_generic_id = cli.oidc_generic_id.clone();
+    }
+    if cli.oidc_generic_display_name.is_some() {
+        config.oidc_generic_display_name = cli.oidc_generic_display_name.clone();
+    }
+    if cli.oidc_generic_issuer.is_some() {
+        config.oidc_generic_issuer = cli.oidc_generic_issuer.clone();
+    }
+    if cli.oidc_generic_client_id.is_some() {
+        config.oidc_generic_client_id = cli.oidc_generic_client_id.clone();
+    }
+    if cli.oidc_generic_client_secret.is_some() {
+        config.oidc_generic_client_secret = cli.oidc_generic_client_secret.clone();
+    }
+    if cli.oidc_generic_scopes.is_some() {
+        config.oidc_generic_scopes = cli.oidc_generic_scopes.clone();
+    }
+    if let Some(raw) = cli
+        .oidc_providers
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let parsed: Vec<GenericOidcProviderConfig> =
+            serde_json::from_str(raw).map_err(|err| ConfigError::Malformed {
+                path: "FRIENDARAZZI_OIDC_PROVIDERS".to_owned(),
+                message: err.to_string(),
+            })?;
+        config.oidc_providers = parsed;
+    }
+    Ok(config)
 }
 
 fn parse_config_file<T: serde::de::DeserializeOwned>(
@@ -346,7 +592,7 @@ mod tests {
     use super::*;
 
     fn cli_overlay(cli: Cli) -> ServerConfig {
-        overlay(ServerConfig::default(), &cli)
+        overlay(ServerConfig::default(), &cli).unwrap()
     }
 
     #[test_log::test]
@@ -361,7 +607,7 @@ mod tests {
             bind_port: 4000,
             ..ServerConfig::default()
         };
-        assert_eq!(overlay(file.clone(), &Cli::default()), file);
+        assert_eq!(overlay(file.clone(), &Cli::default()).unwrap(), file);
     }
 
     #[test_log::test]
@@ -377,7 +623,7 @@ mod tests {
             bind_port: Some(5000),
             ..Cli::default()
         };
-        let resolved = overlay(file, &cli);
+        let resolved = overlay(file, &cli).unwrap();
         assert_eq!(resolved.database_url, "from-env.db");
         assert_eq!(resolved.bind_port, 5000);
         assert_eq!(resolved.bind_address, "0.0.0.0");
@@ -603,5 +849,83 @@ logDir = "server-logs/"
         let with_flag = Cli::try_parse_from(["friendarazzi-server", "--seed"]).unwrap();
         assert_eq!(with_flag.command, None);
         assert!(with_flag.seed);
+    }
+
+    #[test_log::test]
+    fn parses_and_validates_multiple_generic_oidc_providers() {
+        let cli = Cli {
+            oidc_providers: Some(
+                r#"[
+                    {
+                        "id": "keycloak",
+                        "displayName": "Keycloak",
+                        "issuerUrl": "https://sso.example.test/realms/main",
+                        "clientId": "web",
+                        "clientSecret": "secret-1"
+                    },
+                    {
+                        "id": "authentik",
+                        "issuerUrl": "https://auth.example.test/application/o/app/",
+                        "clientId": "app",
+                        "clientSecret": "secret-2",
+                        "scopes": "openid email"
+                    }
+                ]"#
+                .to_owned(),
+            ),
+            ..Cli::default()
+        };
+        let cfg = cli_overlay(cli);
+        let generic = cfg.validate_and_collect_generic_oidc().unwrap();
+        assert_eq!(generic.len(), 2);
+        assert_eq!(generic[0].id, "keycloak");
+        assert_eq!(generic[1].id, "authentik");
+    }
+
+    #[test_log::test]
+    fn rejects_reserved_duplicate_and_partial_oidc_configs() {
+        let mut reserved = ServerConfig::default();
+        reserved.oidc_providers.push(GenericOidcProviderConfig {
+            id: "google".into(),
+            display_name: None,
+            issuer_url: "https://idp.example.test".into(),
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+            scopes: None,
+        });
+        assert!(reserved.validate_and_collect_generic_oidc().is_err());
+
+        let mut dup = ServerConfig::default();
+        dup.oidc_generic_id = Some("sso".into());
+        dup.oidc_generic_issuer = Some("https://idp.example.test".into());
+        dup.oidc_generic_client_id = Some("id".into());
+        dup.oidc_generic_client_secret = Some("secret".into());
+        dup.oidc_providers.push(GenericOidcProviderConfig {
+            id: "sso".into(),
+            display_name: None,
+            issuer_url: "https://idp2.example.test".into(),
+            client_id: "id2".into(),
+            client_secret: "secret2".into(),
+            scopes: None,
+        });
+        assert!(dup.validate_and_collect_generic_oidc().is_err());
+
+        let partial_google = ServerConfig {
+            oidc_google_client_id: Some("only-id".into()),
+            ..ServerConfig::default()
+        };
+        assert!(partial_google.validate_and_collect_generic_oidc().is_err());
+
+        let partial_apple = ServerConfig {
+            oidc_apple_team_id: Some("TEAM".into()),
+            ..ServerConfig::default()
+        };
+        assert!(partial_apple.validate_and_collect_generic_oidc().is_err());
+
+        let orphan_generic = ServerConfig {
+            oidc_generic_scopes: Some("openid email".into()),
+            ..ServerConfig::default()
+        };
+        assert!(orphan_generic.validate_and_collect_generic_oidc().is_err());
     }
 }

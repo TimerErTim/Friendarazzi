@@ -109,11 +109,14 @@ bearer_extractor!(
     fallback = false
 );
 
+/// Client IP from the socket/proxy layer, defaulting to loopback when absent.
+pub fn client_ip(real_ip: RealIp) -> IpAddr {
+    real_ip.0.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
 /// Throttle key for unauthenticated requests: real IP only, dropping spoofable client headers.
 pub fn client_ip_key(real_ip: RealIp) -> ThrottleKey {
-    // No socket address at all (a test client, a unix socket): loopback keeps the budget shared.
-    let ip = real_ip.0.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    ThrottleKey::ip(ip)
+    ThrottleKey::ip(client_ip(real_ip))
 }
 
 #[cfg(test)]

@@ -24,6 +24,12 @@ pub enum ThrottleAction {
     Erneuerung,
     /// Public invite preview lookup: 60 per 15 minutes per IP.
     InvitePreview,
+    /// OIDC authorization initiation: 20 per 15 minutes.
+    OidcStart,
+    /// OIDC provider callback handling: 30 per 15 minutes per IP.
+    OidcCallback,
+    /// OIDC one-time code exchange: 20 per 15 minutes per IP.
+    OidcExchange,
 }
 
 impl ThrottleAction {
@@ -31,7 +37,12 @@ impl ThrottleAction {
     pub fn threshold(self) -> u32 {
         match self {
             Self::InvitePreview => 60,
-            Self::Anmeldung | Self::Registrierung | Self::EmailBestätigung => 20,
+            Self::OidcCallback => 30,
+            Self::Anmeldung
+            | Self::Registrierung
+            | Self::EmailBestätigung
+            | Self::OidcStart
+            | Self::OidcExchange => 20,
             Self::EmailBestätigungErneut => 3,
             Self::Wiederherstellung | Self::Erneuerung => 5,
         }
@@ -40,7 +51,11 @@ impl ThrottleAction {
     /// Length of the window the threshold applies to.
     pub fn window(self) -> Duration {
         match self {
-            Self::Anmeldung | Self::InvitePreview => Duration::minutes(15),
+            Self::Anmeldung
+            | Self::InvitePreview
+            | Self::OidcStart
+            | Self::OidcCallback
+            | Self::OidcExchange => Duration::minutes(15),
             Self::Registrierung
             | Self::EmailBestätigung
             | Self::EmailBestätigungErneut
@@ -59,6 +74,9 @@ impl ThrottleAction {
             Self::Wiederherstellung => "wiederherstellung",
             Self::Erneuerung => "erneuerung",
             Self::InvitePreview => "invite-preview",
+            Self::OidcStart => "oidc-start",
+            Self::OidcCallback => "oidc-callback",
+            Self::OidcExchange => "oidc-exchange",
         }
     }
 }
@@ -147,6 +165,12 @@ mod tests {
             ThrottleAction::InvitePreview.window(),
             Duration::minutes(15)
         );
+        assert_eq!(ThrottleAction::OidcStart.threshold(), 20);
+        assert_eq!(ThrottleAction::OidcStart.window(), Duration::minutes(15));
+        assert_eq!(ThrottleAction::OidcCallback.threshold(), 30);
+        assert_eq!(ThrottleAction::OidcCallback.window(), Duration::minutes(15));
+        assert_eq!(ThrottleAction::OidcExchange.threshold(), 20);
+        assert_eq!(ThrottleAction::OidcExchange.window(), Duration::minutes(15));
         assert_eq!(ThrottleAction::Registrierung.threshold(), 20);
         assert_eq!(ThrottleAction::Registrierung.window(), Duration::hours(1));
         assert_eq!(ThrottleAction::EmailBestätigung.threshold(), 20);

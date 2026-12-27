@@ -17,3 +17,18 @@ impl From<InternalServerError> for String {
         format!("{}", value)
     }
 }
+
+/// Constant body of a `502` upstream provider failure.
+#[derive(Debug, Error)]
+#[error("Bad gateway")]
+#[cfg_attr(feature = "openapi", derive(poem_openapi::Object))]
+#[cfg_attr(feature = "openapi", oai(rename_all = "camelCase"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BadGatewayError;
+
+impl From<BadGatewayError> for String {
+    fn from(value: BadGatewayError) -> Self {
+        format!("{}", value)
+    }
+}

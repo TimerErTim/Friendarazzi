@@ -4,6 +4,7 @@ mod benachrichtigung;
 mod capture;
 mod game;
 mod login;
+mod oidc;
 mod password;
 mod profile;
 mod registration;
@@ -14,6 +15,7 @@ pub use benachrichtigung::*;
 pub use capture::*;
 pub use game::*;
 pub use login::*;
+pub use oidc::*;
 pub use password::*;
 pub use profile::*;
 pub use registration::*;
@@ -42,18 +44,29 @@ pub struct SessionAusgestellt {
 }
 
 /// Derive whether a Benutzer has at least one verified authentication method.
+///
+/// Verified when a linked Google/Apple FK is set, when the linked Konto is verified, or
+/// when any generic external OIDC identity is linked (OIDC counts as verified).
 pub async fn is_user_verified(
     uow: &UnitOfWork<'_>,
     user: &Benutzer,
 ) -> ResultReport<bool, RepositoryError> {
-    let Some(konto_id) = user.konto_id() else {
-        return Ok(false);
-    };
-    match uow.konten().find_by_id(konto_id).await {
-        Ok(konto) => Ok(konto.is_verified()),
-        Err(err) if matches!(err.current_context(), RepositoryError::NotFound) => Ok(false),
-        Err(err) => Err(err),
+    if user.google_oidc_id().is_some() || user.apple_oidc_id().is_some() {
+        return Ok(true);
     }
+    if let Some(konto_id) = user.konto_id() {
+        match uow.konten().find_by_id(konto_id).await {
+            Ok(konto) if konto.is_verified() => return Ok(true),
+            Ok(_) => {}
+            Err(err) if matches!(err.current_context(), RepositoryError::NotFound) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let identities = uow
+        .external_identities()
+        .find_by_benutzer(user.id())
+        .await?;
+    Ok(!identities.is_empty())
 }
 
 pub(crate) fn new_session(

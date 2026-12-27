@@ -150,3 +150,49 @@ impl<T: ToJSON, E: ThreadSafeError + HttpStatusMapping> From<ResultReport<T, E>>
         }
     }
 }
+
+/// Ends a session only on success so a failed confirmation keeps the refresh cookie intact.
+#[derive(ApiResponse)]
+pub enum EndSessionOnSuccessResponse<T: ToJSON> {
+    #[oai(status = 200)]
+    Ok(
+        Json<T>,
+        #[oai(header = "Set-Cookie")] String,
+        #[oai(header = "Cache-Control")] String,
+    ),
+    #[oai(status_range = "4XX")]
+    ClientError(
+        StatusCode,
+        Json<StructuredError>,
+        #[oai(header = "Cache-Control")] String,
+    ),
+    #[oai(status = 500)]
+    InternalError(
+        PlainText<InternalServerError>,
+        #[oai(header = "Cache-Control")] String,
+    ),
+}
+
+impl<T: ToJSON, E: ThreadSafeError + HttpStatusMapping> From<ResultReport<T, E>>
+    for EndSessionOnSuccessResponse<T>
+{
+    fn from(value: ResultReport<T, E>) -> Self {
+        match value {
+            Ok(wert) => Self::Ok(
+                Json(wert),
+                clear_cookie_header(REFRESH_COOKIE, refresh_cookie_config()),
+                NO_STORE.to_owned(),
+            ),
+            Err(fehler) => {
+                let status = status_from_report(&fehler);
+                if status.is_server_error() {
+                    return Self::InternalError(
+                        PlainText(InternalServerError),
+                        NO_STORE.to_owned(),
+                    );
+                }
+                Self::ClientError(status, Json(fehler.into()), NO_STORE.to_owned())
+            }
+        }
+    }
+}

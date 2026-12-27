@@ -1,23 +1,24 @@
 //! The HTTP edge: one thin `#[OpenApi]` wrapper over [`FriendarazziAppApi`].
 
+use std::sync::{Arc, RwLock, atomic::AtomicBool};
+
 use error_stack::ResultExt;
 use friendarazzi_core::{
     App, ResultReport,
     application::AuthContext,
-    domain::{BenachrichtigungId, BenutzerId, BoardTileId, GameId},
+    domain::{BenachrichtigungId, BenutzerId, BoardTileId, GameId, konto::ExternalIdentityId},
     service::{
-        AbmeldungFehler, BenutzerLöschenFehler, CaptureUseCaseError,
-        PasswortWiederherstellenFehler, ProfileUseCaseError,
+        AbmeldungFehler, BenutzerLöschenFehler, CaptureUseCaseError, OidcCallbackErrorReason,
+        OidcCallbackOutcome, OidcUseCaseError, PasswortWiederherstellenFehler, ProfileUseCaseError,
     },
 };
 use poem::web::RealIp;
 use poem_openapi::{
-    Multipart, OpenApi, OpenApiService, ServerObject, Tags,
-    param::{Cookie, Path},
-    payload::Json,
+    Multipart, Object, OpenApi, OpenApiService, ServerObject, Tags,
+    param::{Cookie, Path, Query},
+    payload::{Form, Json},
     types::multipart::Upload,
 };
-use std::sync::{Arc, RwLock, atomic::AtomicBool};
 use uuid::Uuid;
 
 mod auth;
@@ -34,16 +35,17 @@ use crate::{
         FriendarazziAppApi,
         requests::{
             AnmeldungRequest, BenutzerLoeschungRequest, CreateGameRequest, EmailBestaetigenRequest,
-            JoinGameRequest, PasswortVergessenRequest, PasswortWiederherstellenRequest,
-            RegistrierungRequest, SaveDraftPromptsRequest, SetGameWatchRequest,
-            UnsubscribeNotificationRequest, UpdateGameSettingsRequest,
+            JoinGameRequest, OidcExchangeRequest, PasswortVergessenRequest,
+            PasswortWiederherstellenRequest, RegistrierungRequest, SaveDraftPromptsRequest,
+            SetGameWatchRequest, SetInitialPasswordRequest, StartOidcAccountActionRequest,
+            StartOidcLoginRequest, UnsubscribeNotificationRequest, UpdateGameSettingsRequest,
             UpdateNotificationPreferencesRequest, UpdateProfileRequest,
         },
     },
     schema::{
         AuthenticatedBenutzer, BuildVersion, CaptureOutcome, GameDetail, GameInvitePreview,
-        GameSummary, MailHealth, NotificationPreferences, NotificationsInbox, Ok, StarterDeck,
-        UnsubscribeOutcome, UserGallery, UserProfile,
+        GameSummary, LoginMethodsResponse, MailHealth, NotificationPreferences, NotificationsInbox,
+        OidcProvidersResponse, Ok, StarterDeck, UnsubscribeOutcome, UserGallery, UserProfile,
     },
 };
 
@@ -73,16 +75,35 @@ pub struct PhotoUploadMultipart {
     pub file: Upload,
 }
 
+/// Form payload received from Apple Sign In (`response_mode=form_post`).
+#[derive(Debug, Clone, Object, serde::Deserialize)]
+pub struct OidcCallbackForm {
+    /// Authorization code from the external OIDC provider.
+    #[serde(default)]
+    pub code: Option<String>,
+    /// Single-use anti-CSRF state value.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Optional OAuth error code reported by the provider.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Optional Apple initial login `user` JSON payload carrying the display name.
+    #[serde(default)]
+    pub user: Option<String>,
+}
+
 pub struct FriendarazziApiSpec {
     app_api: FriendarazziAppApi,
+    frontend_base_url: String,
     mail_health: Arc<RwLock<MailHealth>>,
     mail_probe_running: Arc<AtomicBool>,
 }
 
 impl FriendarazziApiSpec {
-    pub fn new(app_api: FriendarazziAppApi) -> Self {
+    pub fn new(app_api: FriendarazziAppApi, frontend_base_url: impl Into<String>) -> Self {
         Self {
             app_api,
+            frontend_base_url: frontend_base_url.into().trim_end_matches('/').to_owned(),
             mail_health: Arc::default(),
             mail_probe_running: Arc::default(),
         }
@@ -91,13 +112,13 @@ impl FriendarazziApiSpec {
 
 impl From<FriendarazziAppApi> for FriendarazziApiSpec {
     fn from(app_api: FriendarazziAppApi) -> Self {
-        Self::new(app_api)
+        Self::new(app_api, "")
     }
 }
 
 impl From<App> for FriendarazziApiSpec {
     fn from(app: App) -> Self {
-        Self::new(FriendarazziAppApi::new(app))
+        Self::new(FriendarazziAppApi::new(app), "")
     }
 }
 
@@ -678,20 +699,218 @@ impl FriendarazziApiSpec {
 
     /// Delete the caller's own Benutzer.
     ///
-    /// The caller confirms the deletion by re-entering their password.
+    /// The caller confirms deletion by re-entering their password or supplying a fresh OIDC re-authentication code.
     #[oai(path = "/benutzer/loeschung", method = "post", tag = "ApiTag::Konto")]
     async fn benutzer_löschen(
         &self,
         #[oai(name = "Authorization")] authorization: RequiredBearerAuthorization,
         body: Json<BenutzerLoeschungRequest>,
-    ) -> EndSessionResponse<Ok> {
+    ) -> EndSessionOnSuccessResponse<Ok> {
         let auth = self
             .auth_context(authorization.0.as_deref())
             .await
             .unwrap_or(AuthContext::Anonymous);
         let ergebnis: ResultReport<(), BenutzerLöschenFehler> =
             self.app_api.benutzer_löschen(auth, body.0).await;
-        EndSessionResponse::from(ergebnis.map(|()| Ok { ok: true }))
+        EndSessionOnSuccessResponse::from(ergebnis.map(|()| Ok { ok: true }))
+    }
+
+    /// List configured external OpenID Connect identity providers.
+    ///
+    /// Returns only the providers enabled in this deployment so clients can show sign-in buttons dynamically.
+    #[oai(path = "/auth/providers", method = "get", tag = "ApiTag::Konto")]
+    async fn auth_providers(&self) -> TypicalJsonResponse<OidcProvidersResponse> {
+        TypicalJsonResponse::Ok(Json(self.app_api.oidc_providers().await))
+    }
+
+    /// Start an unauthenticated OIDC sign-in flow.
+    ///
+    /// Creates single-use PKCE/state/nonce material, sets a browser-binding cookie, and returns the provider URL.
+    #[oai(
+        path = "/auth/oidc/:provider/start",
+        method = "post",
+        tag = "ApiTag::Konto"
+    )]
+    async fn oidc_start_login(
+        &self,
+        real_ip: RealIp,
+        provider: Path<String>,
+        body: Json<StartOidcLoginRequest>,
+    ) -> OidcStartResponse {
+        self.app_api
+            .oidc_start_login(&provider.0, body.0, client_ip(real_ip))
+            .await
+            .into()
+    }
+
+    /// Complete an OIDC redirect callback via query parameters.
+    ///
+    /// Validates browser binding and single-use state, verifies ID token claims, and redirects to the frontend with a 120s opaque code.
+    #[oai(
+        path = "/auth/oidc/:provider/callback",
+        method = "get",
+        tag = "ApiTag::Konto"
+    )]
+    async fn oidc_callback_get(
+        &self,
+        real_ip: RealIp,
+        #[oai(name = "__Host-friendarazzi_oidc_state")] state_cookie: Cookie<Option<String>>,
+        provider: Path<String>,
+        code: Query<Option<String>>,
+        state: Query<Option<String>>,
+        error: Query<Option<String>>,
+    ) -> OidcCallbackRedirectResponse {
+        let redirect = self
+            .app_api
+            .oidc_complete_callback(
+                &provider.0,
+                code.0,
+                state.0,
+                state_cookie.0,
+                error.0,
+                None,
+                client_ip(real_ip),
+            )
+            .await
+            .map(|outcome| oidc_outcome_redirect(&self.frontend_base_url, outcome));
+        redirect.into()
+    }
+
+    /// Complete an Apple Sign In OIDC form_post callback.
+    ///
+    /// Accepts form-encoded authorization parameters from Apple, verifies the ID token, and redirects to the frontend with a 120s opaque code.
+    #[oai(
+        path = "/auth/oidc/:provider/callback",
+        method = "post",
+        tag = "ApiTag::Konto"
+    )]
+    async fn oidc_callback_post(
+        &self,
+        real_ip: RealIp,
+        #[oai(name = "__Host-friendarazzi_oidc_state")] state_cookie: Cookie<Option<String>>,
+        provider: Path<String>,
+        body: Form<OidcCallbackForm>,
+    ) -> OidcCallbackRedirectResponse {
+        let display_name_hint = body
+            .0
+            .user
+            .as_deref()
+            .and_then(parse_apple_user_display_name);
+        let redirect = self
+            .app_api
+            .oidc_complete_callback(
+                &provider.0,
+                body.0.code,
+                body.0.state,
+                state_cookie.0,
+                body.0.error,
+                display_name_hint,
+                client_ip(real_ip),
+            )
+            .await
+            .map(|outcome| oidc_outcome_redirect(&self.frontend_base_url, outcome));
+        redirect.into()
+    }
+
+    /// Exchange a short-lived single-use OIDC callback code for a session.
+    ///
+    /// Issues a new access token and refresh cookie when the code is valid and unused.
+    #[oai(path = "/auth/oidc/exchange", method = "post", tag = "ApiTag::Konto")]
+    async fn oidc_exchange(
+        &self,
+        real_ip: RealIp,
+        body: Json<OidcExchangeRequest>,
+    ) -> NewSessionResponse {
+        let ergebnis = self.app_api.oidc_exchange(body.0, client_ip(real_ip)).await;
+        NewSessionResponse::from(ergebnis.map(|ausgestellt| {
+            jwt::encode_session(ausgestellt, self.app_api.inner_app().signing.as_ref())
+                .expect("the JOSE header serialises")
+        }))
+    }
+
+    /// List password and linked OIDC login methods for the signed-in caller.
+    ///
+    /// Shows whether a local password exists alongside linked external provider identities.
+    #[oai(path = "/konto/anmeldemethoden", method = "get", tag = "ApiTag::Konto")]
+    async fn login_methods(
+        &self,
+        #[oai(name = "Authorization")] authorization: RequiredBearerAuthorization,
+    ) -> UncachedJsonResponse<LoginMethodsResponse> {
+        let auth = self
+            .auth_context(authorization.0.as_deref())
+            .await
+            .unwrap_or(AuthContext::Anonymous);
+        UncachedJsonResponse::from(self.app_api.login_methods(auth).await)
+    }
+
+    /// Start an authenticated OIDC ceremony to link a provider or re-authenticate deletion.
+    ///
+    /// Returns the provider authorization URL so the browser can redirect while bearing its access token beforehand.
+    #[oai(
+        path = "/konto/anmeldemethoden/:provider/start",
+        method = "post",
+        tag = "ApiTag::Konto"
+    )]
+    async fn oidc_start_account_action(
+        &self,
+        #[oai(name = "Authorization")] authorization: RequiredBearerAuthorization,
+        real_ip: RealIp,
+        provider: Path<String>,
+        body: Json<StartOidcAccountActionRequest>,
+    ) -> OidcStartResponse {
+        let auth = self
+            .auth_context(authorization.0.as_deref())
+            .await
+            .unwrap_or(AuthContext::Anonymous);
+        self.app_api
+            .oidc_start_account_action(auth, &provider.0, body.0, client_ip(real_ip))
+            .await
+            .into()
+    }
+
+    /// Remove a linked external OIDC identity from the signed-in caller.
+    ///
+    /// Refuses with a conflict status if removing the last remaining login method.
+    #[oai(
+        path = "/konto/anmeldemethoden/:identity_id",
+        method = "delete",
+        tag = "ApiTag::Konto"
+    )]
+    async fn unlink_external_identity(
+        &self,
+        #[oai(name = "Authorization")] authorization: RequiredBearerAuthorization,
+        identity_id: Path<Uuid>,
+    ) -> TypicalJsonResponse<Ok> {
+        let auth = self
+            .auth_context(authorization.0.as_deref())
+            .await
+            .unwrap_or(AuthContext::Anonymous);
+        let ergebnis: ResultReport<(), OidcUseCaseError> = self
+            .app_api
+            .unlink_external_identity(auth, ExternalIdentityId(identity_id.0))
+            .await;
+        TypicalJsonResponse::from(ergebnis.map(|()| Ok { ok: true }))
+    }
+
+    /// Set an initial password on a passwordless OIDC account.
+    ///
+    /// Fails with a conflict status if the account already has a password credential.
+    #[oai(path = "/konto/passwort", method = "post", tag = "ApiTag::Konto")]
+    async fn set_initial_password(
+        &self,
+        #[oai(name = "Authorization")] authorization: RequiredBearerAuthorization,
+        body: Json<SetInitialPasswordRequest>,
+    ) -> TypicalJsonResponse<Ok> {
+        let auth = self
+            .auth_context(authorization.0.as_deref())
+            .await
+            .unwrap_or(AuthContext::Anonymous);
+        TypicalJsonResponse::from(
+            self.app_api
+                .set_initial_password(auth, body.0)
+                .await
+                .map(|()| Ok { ok: true }),
+        )
     }
 
     // ------------------------------------------------------------------ notifications
@@ -816,20 +1035,135 @@ impl FriendarazziApiSpec {
     }
 }
 
+fn oidc_outcome_redirect(base_url: &str, outcome: OidcCallbackOutcome) -> OidcCallbackRedirect {
+    // Preserve the browser's state cookie on InvalidState so forged bounces cannot DoS real flows.
+    let clear_state_cookie = !matches!(
+        &outcome,
+        OidcCallbackOutcome::Failed {
+            reason: OidcCallbackErrorReason::InvalidState,
+            ..
+        }
+    );
+    let location = match outcome {
+        OidcCallbackOutcome::LoginCode { code, return_to } => {
+            let mut params = vec![("code", code.as_str())];
+            if let Some(next_path) = return_to.as_deref() {
+                params.push(("next", next_path));
+            }
+            build_redirect(base_url, "/anmeldung/oidc/", &params)
+        }
+        OidcCallbackOutcome::Linked { provider_id } => build_redirect(
+            base_url,
+            "/optionen/",
+            &[("oidc_linked", provider_id.as_str())],
+        ),
+        OidcCallbackOutcome::DeleteReauthCode { code } => build_redirect(
+            base_url,
+            "/optionen/",
+            &[("delete_reauth_code", code.as_str())],
+        ),
+        OidcCallbackOutcome::Failed { mode, reason } => {
+            let (code, provider) = match &reason {
+                OidcCallbackErrorReason::InvalidState => ("invalid_state", None),
+                OidcCallbackErrorReason::ProviderMismatch => ("provider_mismatch", None),
+                OidcCallbackErrorReason::Cancelled => ("cancelled", None),
+                OidcCallbackErrorReason::MissingCode => ("missing_code", None),
+                OidcCallbackErrorReason::EmailNotVerified => ("email_not_verified", None),
+                OidcCallbackErrorReason::ExchangeFailed => ("exchange_failed", None),
+                OidcCallbackErrorReason::EmailConflict { provider_id } => {
+                    ("email_conflict", Some(provider_id.as_str()))
+                }
+                OidcCallbackErrorReason::AlreadyLinked => ("already_linked", None),
+                OidcCallbackErrorReason::ReauthMismatch => ("reauth_mismatch", None),
+            };
+            match mode {
+                friendarazzi_core::domain::konto::OidcFlowMode::Login => {
+                    let mut params = vec![("error", code)];
+                    if let Some(p) = provider {
+                        params.push(("provider", p));
+                    }
+                    build_redirect(base_url, "/anmeldung/oidc/", &params)
+                }
+                friendarazzi_core::domain::konto::OidcFlowMode::Link { .. }
+                | friendarazzi_core::domain::konto::OidcFlowMode::DeleteReauth { .. } => {
+                    build_redirect(base_url, "/optionen/", &[("oidc_error", code)])
+                }
+            }
+        }
+    };
+    OidcCallbackRedirect {
+        location,
+        clear_state_cookie,
+    }
+}
+
+fn build_redirect(base_url: &str, path: &str, params: &[(&str, &str)]) -> String {
+    let mut url = String::from(base_url.trim_end_matches('/'));
+    url.push_str(path);
+    if !params.is_empty() {
+        url.push('?');
+        for (idx, (key, value)) in params.iter().enumerate() {
+            if idx > 0 {
+                url.push('&');
+            }
+            push_percent_encoded(&mut url, key);
+            url.push('=');
+            push_percent_encoded(&mut url, value);
+        }
+    }
+    url
+}
+
+fn push_percent_encoded(out: &mut String, raw: &str) {
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+}
+
+fn parse_apple_user_display_name(raw_json: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct AppleName {
+        #[serde(rename = "firstName")]
+        first_name: Option<String>,
+        #[serde(rename = "lastName")]
+        last_name: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct AppleUser {
+        name: Option<AppleName>,
+    }
+    let parsed: AppleUser = serde_json::from_str(raw_json).ok()?;
+    let name = parsed.name?;
+    let parts: Vec<&str> = [name.first_name.as_deref(), name.last_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 pub fn openapi_service(
     app: App,
+    frontend_base_url: impl Into<String>,
     server_urls: impl IntoIterator<Item = impl Into<ServerObject>>,
 ) -> OpenApiService<FriendarazziApiSpec, ()> {
-    openapi_service_from_api(FriendarazziAppApi::new(app), server_urls)
+    openapi_service_from_api(FriendarazziAppApi::new(app), frontend_base_url, server_urls)
 }
 
 pub fn openapi_service_from_api(
     app_api: FriendarazziAppApi,
+    frontend_base_url: impl Into<String>,
     server_urls: impl IntoIterator<Item = impl Into<ServerObject>>,
 ) -> OpenApiService<FriendarazziApiSpec, ()> {
     let build = FriendarazziAppApi::build_version();
     let mut service = OpenApiService::new(
-        FriendarazziApiSpec::from(app_api),
+        FriendarazziApiSpec::new(app_api, frontend_base_url),
         "Friendarazzi API",
         build.version,
     )

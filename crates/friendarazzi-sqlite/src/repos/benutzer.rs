@@ -11,7 +11,8 @@ use friendarazzi_core::{
     application::uow::Versioned,
     domain::{
         BenachrichtigungsEinstellungen, Benutzer, BenutzerId, EmailAdresse, NeuerBenutzer,
-        PreferenceToggle, konto::KontoId,
+        PreferenceToggle,
+        konto::{ExternalIdentityId, KontoId},
     },
     ports::{BenutzerRepository, RepositoryError, RepositoryResult},
 };
@@ -24,7 +25,7 @@ use crate::{
     },
 };
 
-const SELECT: &str = r#"SELECT id, email_address, display_name, avatar_storage_key, gold_medal_count, equipped_title, default_watch_games, default_watch_updated_at, email_game_started, email_game_started_updated_at, email_capture_posted, email_capture_posted_updated_at, email_game_completed, email_game_completed_updated_at, konto_id, registered_at, _version FROM "benutzer""#;
+const SELECT: &str = r#"SELECT id, email_address, display_name, avatar_storage_key, gold_medal_count, equipped_title, default_watch_games, default_watch_updated_at, email_game_started, email_game_started_updated_at, email_capture_posted, email_capture_posted_updated_at, email_game_completed, email_game_completed_updated_at, konto_id, google_oidc_id, apple_oidc_id, registered_at, _version FROM "benutzer""#;
 
 fn benutzer_from_row(row: &Row) -> RepositoryResult<Versioned<Benutzer>> {
     let id_raw: String = row.get(0).contextualize(RepositoryError::Data)?;
@@ -44,8 +45,10 @@ fn benutzer_from_row(row: &Row) -> RepositoryResult<Versioned<Benutzer>> {
     let email_game_completed_updated_at: String =
         row.get(13).contextualize(RepositoryError::Data)?;
     let konto_id_raw: Option<String> = row.get(14).contextualize(RepositoryError::Data)?;
-    let registered_at_raw: String = row.get(15).contextualize(RepositoryError::Data)?;
-    let version = parse_version(row, 16)?;
+    let google_oidc_id_raw: Option<String> = row.get(15).contextualize(RepositoryError::Data)?;
+    let apple_oidc_id_raw: Option<String> = row.get(16).contextualize(RepositoryError::Data)?;
+    let registered_at_raw: String = row.get(17).contextualize(RepositoryError::Data)?;
+    let version = parse_version(row, 18)?;
 
     let id = parse_uuid(&id_raw)?;
     let email_address =
@@ -57,6 +60,16 @@ fn benutzer_from_row(row: &Row) -> RepositoryResult<Versioned<Benutzer>> {
         .map(parse_uuid)
         .transpose()?
         .map(KontoId);
+    let google_oidc_id = google_oidc_id_raw
+        .as_deref()
+        .map(parse_uuid)
+        .transpose()?
+        .map(ExternalIdentityId);
+    let apple_oidc_id = apple_oidc_id_raw
+        .as_deref()
+        .map(parse_uuid)
+        .transpose()?
+        .map(ExternalIdentityId);
     let registered_at = parse_datetime(&registered_at_raw)?;
     let notification_preferences = BenachrichtigungsEinstellungen::from_parts(
         PreferenceToggle::neu(
@@ -86,6 +99,8 @@ fn benutzer_from_row(row: &Row) -> RepositoryResult<Versioned<Benutzer>> {
         equipped_title,
         notification_preferences,
         konto_id,
+        google_oidc_id,
+        apple_oidc_id,
         registered_at,
     )
     .change_context(RepositoryError::Data)?;
@@ -114,9 +129,9 @@ impl BenutzerRepository for SQLiteBenutzerRepository {
                 email_game_started, email_game_started_updated_at,
                 email_capture_posted, email_capture_posted_updated_at,
                 email_game_completed, email_game_completed_updated_at,
-                konto_id, registered_at, _version)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0)"#,
-            (
+                konto_id, google_oidc_id, apple_oidc_id, registered_at, _version)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 0)"#,
+            libsql::params![
                 id.0.to_string(),
                 domain.email_address().as_ref(),
                 domain.display_name().as_str(),
@@ -132,8 +147,10 @@ impl BenutzerRepository for SQLiteBenutzerRepository {
                 i64::from(prefs.email_spiel_beendet().aktiv()),
                 format_datetime(prefs.email_spiel_beendet().aktualisiert_am()),
                 domain.konto_id().map(|k| k.0.to_string()),
+                domain.google_oidc_id().map(|k| k.0.to_string()),
+                domain.apple_oidc_id().map(|k| k.0.to_string()),
                 format_datetime(domain.registered_at()),
-            ),
+            ],
         )
         .await
         .contextualize_with(libsql_error_to_persistence_error)?;
@@ -227,9 +244,9 @@ impl BenutzerRepository for SQLiteBenutzerRepository {
                    email_game_started = ?9, email_game_started_updated_at = ?10,
                    email_capture_posted = ?11, email_capture_posted_updated_at = ?12,
                    email_game_completed = ?13, email_game_completed_updated_at = ?14,
-                   konto_id = ?15, registered_at = ?16,
-                   _version = ?17 + 1
-               WHERE id = ?1 AND _version = ?17"#,
+                   konto_id = ?15, google_oidc_id = ?16, apple_oidc_id = ?17,
+                   registered_at = ?18, _version = ?19 + 1
+               WHERE id = ?1 AND _version = ?19"#,
             libsql::params![
                 benutzer.id().0.to_string(),
                 benutzer.email_address().as_ref().to_string(),
@@ -246,6 +263,8 @@ impl BenutzerRepository for SQLiteBenutzerRepository {
                 i64::from(prefs.email_spiel_beendet().aktiv()),
                 format_datetime(prefs.email_spiel_beendet().aktualisiert_am()),
                 benutzer.konto_id().map(|k| k.0.to_string()),
+                benutzer.google_oidc_id().map(|k| k.0.to_string()),
+                benutzer.apple_oidc_id().map(|k| k.0.to_string()),
                 format_datetime(benutzer.registered_at()),
                 benutzer.v() as i64,
             ],

@@ -40,9 +40,10 @@ mise sets environment variables for the server suitable for a dev environment au
 
 | Source | Keys |
 |--------|------|
-| File (camelCase JSON) | `bindAddress`, `bindPort`, `subpath`, `databaseUrl`, `objectStoreDir`, `logDir`, `signingKeyPath`, `tokenIssuer`, `tokenAudience`, `frontendBasisUrl`, `smtpHost`, `smtpPort`, `smtpVerschlüsselung`, `smtpBenutzername`, `smtpPasswort`, `smtpAbsender`, `otlpEndpoint`, `otlpUsername`, `otlpPassword`, `otlpStreamName`, `otelServiceName` |
+| File (camelCase JSON) | `bindAddress`, `bindPort`, `subpath`, `databaseUrl`, `objectStoreDir`, `logDir`, `signingKeyPath`, `tokenIssuer`, `tokenAudience`, `frontendBasisUrl`, `smtpHost`, `smtpPort`, `smtpVerschlüsselung`, `smtpBenutzername`, `smtpPasswort`, `smtpAbsender`, `otlpEndpoint`, `otlpUsername`, `otlpPassword`, `otlpStreamName`, `otelServiceName`, `oidcProviders` |
 | Env / CLI | `FRIENDARAZZI_BIND_ADDRESS` / `--bind-address`, `FRIENDARAZZI_BIND_PORT` / `--bind-port`, `SUBPATH` / `--subpath`, `FRIENDARAZZI_DATABASE_URL` / `--database-url`, `FRIENDARAZZI_OBJECT_STORE_DIR` / `--object-store-dir`, `FRIENDARAZZI_LOG_DIR` / `--log-dir`, `FRIENDARAZZI_SIGNING_KEY_PATH` / `--signing-key-path`, `FRIENDARAZZI_TOKEN_ISSUER` / `--token-issuer`, `FRIENDARAZZI_TOKEN_AUDIENCE` / `--token-audience`, `FRIENDARAZZI_FRONTEND_BASIS_URL` / `--frontend-basis-url`, `FRIENDARAZZI_SMTP_HOST` / `--smtp-host`, `FRIENDARAZZI_SMTP_PORT` / `--smtp-port`, `FRIENDARAZZI_SMTP_VERSCHLUESSELUNG` / `--smtp-verschlüsselung`, `FRIENDARAZZI_SMTP_BENUTZERNAME` / `--smtp-benutzername`, `FRIENDARAZZI_SMTP_PASSWORT` / `--smtp-passwort`, `FRIENDARAZZI_SMTP_ABSENDER` / `--smtp-absender`, `FRIENDARAZZI_OTLP_ENDPOINT` / `--otlp-endpoint`, `FRIENDARAZZI_OTLP_USERNAME` / `--otlp-username`, `FRIENDARAZZI_OTLP_PASSWORD` / `--otlp-password`, `FRIENDARAZZI_OTLP_STREAM_NAME` / `--otlp-stream-name`, `FRIENDARAZZI_OTEL_SERVICE_NAME` / `--otel-service-name` |
 | CORS (env only) | `FRIENDARAZZI_CORS_ORIGIN` — optional comma-separated extra allowed origins; the configured frontend origin and documented loopback dev origins are allowed by default |
+| OIDC (optional env/CLI/file) | Google: `FRIENDARAZZI_OIDC_GOOGLE_CLIENT_ID`, `FRIENDARAZZI_OIDC_GOOGLE_CLIENT_SECRET`; Apple: `FRIENDARAZZI_OIDC_APPLE_CLIENT_ID`, `FRIENDARAZZI_OIDC_APPLE_TEAM_ID`, `FRIENDARAZZI_OIDC_APPLE_KEY_ID`, `FRIENDARAZZI_OIDC_APPLE_PRIVATE_KEY_PATH` (or `_PEM`); Generic (multi): `FRIENDARAZZI_OIDC_PROVIDERS` (JSON array of `{id, displayName?, issuerUrl, clientId, clientSecret, scopes?}`) or single-provider env vars `FRIENDARAZZI_OIDC_GENERIC_ID`, `FRIENDARAZZI_OIDC_GENERIC_DISPLAY_NAME`, `FRIENDARAZZI_OIDC_GENERIC_ISSUER`, `FRIENDARAZZI_OIDC_GENERIC_CLIENT_ID`, `FRIENDARAZZI_OIDC_GENERIC_CLIENT_SECRET`, `FRIENDARAZZI_OIDC_GENERIC_SCOPES` |
 | Tracing | `FRIENDARAZZI_LOG_LEVEL` (default `info`); OTLP trace export activates when `FRIENDARAZZI_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`) is set, using `FRIENDARAZZI_OTLP_USERNAME`/`PASSWORD` (or `ZO_ROOT_USER_EMAIL`/`PASSWORD`) for HTTP Basic auth |
 
 Notes on the account keys:
@@ -56,8 +57,10 @@ Notes on the account keys:
   actually signs its token, which is what `Session::erneuern` takes as its `public_key_hex` argument.
 - `tokenIssuer` and `tokenAudience` are the `iss` and `aud` claims, verified on every request.
 - `frontendBasisUrl` is where the browser app is served (`http://localhost:3001` by default). Mailed
-  links are this origin plus the product's own route — `/registrierung` and `/passwort` — so a
-  deployment never configures two full URLs that can drift apart from the routes they name.
+  links are this origin plus the product's own route — `/registrierung/bestaetigen` and `/passwort`
+  — and OIDC callbacks redirect to `/anmeldung/oidc/` or `/optionen/` using the same origin.
+  OIDC login starts via `POST /api/auth/oidc/:provider/start`, setting a `__Host-friendarazzi_oidc_state`
+  (`HttpOnly; Secure; SameSite=None; Path=/`) browser-binding cookie cleared on callback redirect.
 - `smtpHost` absent means "no relay": mails fail and are logged, never failing the request (NFR-5).
 - `smtpVerschlüsselung` accepts `klar`, `start-tls`, or `implizit` (kebab-case, as `clap` spells a
   `ValueEnum`). `startTls` is rejected at startup, not silently ignored. Under `start-tls` or
@@ -81,7 +84,7 @@ mise daemons start mailpit   # SMTP 127.0.0.1:1026, web UI http://127.0.0.1:8034
 ```
 
 The e2e suite does the same through the mise `mailpit` daemon. Confirmation and recovery mails open
-in the web UI, and the link in them is `frontendBasisUrl` plus `/registrierung` or `/passwort`.
+in the web UI, and the link in them is `frontendBasisUrl` plus `/registrierung/bestaetigen` or `/passwort`.
 
 ## Docker Compose deployment
 

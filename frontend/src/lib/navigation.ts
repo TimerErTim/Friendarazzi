@@ -161,6 +161,7 @@ const routeLabels: Record<string, string> = {
   join: "Beitreten",
   users: "Profil",
   anmeldung: "Anmelden",
+  oidc: "Anmeldung",
   registrierung: "Registrieren",
   bestaetigen: "E-Mail bestätigen",
   passwort: "Passwort wiederherstellen",

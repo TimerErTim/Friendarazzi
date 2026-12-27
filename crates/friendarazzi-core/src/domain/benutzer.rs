@@ -9,7 +9,7 @@ use crate::{
     ResultReport,
     domain::{
         BenachrichtigungArt, BenachrichtigungsEinstellungen, EmailAdresse, NonEmptyString,
-        konto::KontoId,
+        konto::{ExternalIdentityId, KontoId, OidcProviderId},
         media::{MediaProcessingError, decode_image_within_limit, encode_webp, resize_square},
     },
 };
@@ -105,6 +105,8 @@ pub struct Benutzer {
     equipped_title: Option<String>,
     notification_preferences: BenachrichtigungsEinstellungen,
     konto_id: Option<KontoId>,
+    google_oidc_id: Option<ExternalIdentityId>,
+    apple_oidc_id: Option<ExternalIdentityId>,
     registered_at: DateTime<Utc>,
 }
 
@@ -120,6 +122,8 @@ impl Benutzer {
             equipped_title: None,
             notification_preferences: BenachrichtigungsEinstellungen::standard(neu.registered_at),
             konto_id: None,
+            google_oidc_id: None,
+            apple_oidc_id: None,
             registered_at: neu.registered_at,
         }
     }
@@ -135,6 +139,8 @@ impl Benutzer {
         equipped_title: Option<String>,
         notification_preferences: BenachrichtigungsEinstellungen,
         konto_id: Option<KontoId>,
+        google_oidc_id: Option<ExternalIdentityId>,
+        apple_oidc_id: Option<ExternalIdentityId>,
         registered_at: DateTime<Utc>,
     ) -> ResultReport<Self, ProfileError> {
         let display_name = NonEmptyString::neu(display_name)
@@ -149,6 +155,8 @@ impl Benutzer {
             equipped_title,
             notification_preferences,
             konto_id,
+            google_oidc_id,
+            apple_oidc_id,
             registered_at,
         })
     }
@@ -185,12 +193,47 @@ impl Benutzer {
         self.konto_id
     }
 
+    pub fn google_oidc_id(&self) -> Option<ExternalIdentityId> {
+        self.google_oidc_id
+    }
+
+    pub fn apple_oidc_id(&self) -> Option<ExternalIdentityId> {
+        self.apple_oidc_id
+    }
+
     pub fn attach_konto(&mut self, konto_id: KontoId) {
         self.konto_id = Some(konto_id);
     }
 
     pub fn detach_konto(&mut self) {
         self.konto_id = None;
+    }
+
+    pub fn attach_external_identity(
+        &mut self,
+        provider_id: &OidcProviderId,
+        identity_id: ExternalIdentityId,
+    ) {
+        match provider_id.as_str() {
+            "google" => self.google_oidc_id = Some(identity_id),
+            "apple" => self.apple_oidc_id = Some(identity_id),
+            _ => {}
+        }
+    }
+
+    pub fn detach_external_identity(&mut self, identity_id: ExternalIdentityId) {
+        if self.google_oidc_id == Some(identity_id) {
+            self.google_oidc_id = None;
+        }
+        if self.apple_oidc_id == Some(identity_id) {
+            self.apple_oidc_id = None;
+        }
+    }
+
+    pub fn detach_all_identities(&mut self) {
+        self.konto_id = None;
+        self.google_oidc_id = None;
+        self.apple_oidc_id = None;
     }
 
     pub fn set_default_watch_games(&mut self, active: bool, now: DateTime<Utc>) {
@@ -416,6 +459,10 @@ mod tests {
         );
         let mut original = Benutzer::neu(BenutzerId(Uuid::nil()), neu);
         original.attach_konto(KontoId(Uuid::from_u128(42)));
+        original.attach_external_identity(
+            &OidcProviderId::parse("google").unwrap(),
+            ExternalIdentityId(Uuid::from_u128(7)),
+        );
         let geladen = Benutzer::from_parts(
             original.id(),
             original.email_address().clone(),
@@ -425,6 +472,8 @@ mod tests {
             original.equipped_title().map(str::to_owned),
             original.notification_preferences(),
             original.konto_id(),
+            original.google_oidc_id(),
+            original.apple_oidc_id(),
             original.registered_at(),
         )
         .unwrap();

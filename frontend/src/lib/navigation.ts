@@ -162,6 +162,7 @@ const routeLabels: Record<string, string> = {
   users: "Profil",
   anmeldung: "Anmelden",
   registrierung: "Registrieren",
+  bestaetigen: "E-Mail bestätigen",
   passwort: "Passwort wiederherstellen",
   profil: "Mein Profil",
   optionen: "Optionen",

@@ -306,16 +306,33 @@ async fn per_user_uow_split_isolates_failures_across_all_game_events() {
 
     let (alice_id, bob_id, carol_id) = app
         .execute_fn::<_, _, RepositoryError>(AuthContext::Anonymous, async move |ctx| {
+            let pw =
+                friendarazzi_core::domain::konto::KlartextPasswort::neu("korrekt-pferd-batterie")
+                    .unwrap();
+            let hashed = friendarazzi_core::domain::konto::hash_password(&pw).unwrap();
             let uow = ctx.enter().await?;
             let mut ids = Vec::new();
             for email in ["alice@eq.at", "bob@eq.at", "carol@eq.at"] {
-                let b = uow
+                let mut b = uow
                     .benutzer()
                     .create(NeuerBenutzer::registrierung(
                         EmailAdresse::normalisiert(email).unwrap(),
                         t0,
                     ))
                     .await?;
+                let konto = uow
+                    .konten()
+                    .create(
+                        friendarazzi_core::domain::konto::NeuesKonto::neu(
+                            b.id(),
+                            hashed.clone(),
+                            t0,
+                        )
+                        .with_verified_at(Some(t0)),
+                    )
+                    .await?;
+                b.attach_konto(konto.id());
+                uow.benutzer().update(&mut b).await?;
                 ids.push(b.id());
             }
             uow.commit().await?;

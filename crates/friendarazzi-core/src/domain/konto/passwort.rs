@@ -116,7 +116,7 @@ fn argon2() -> Argon2<'static> {
 /// Hash a Passwort with a fresh random salt.
 ///
 /// Costs tens of milliseconds by design. Called only where a Passwort is written:
-/// `RegistrierungAbschließen` and `PasswortWiederherstellen`.
+/// `Registrieren` and `PasswortWiederherstellen`.
 pub fn hash_password(passwort: &KlartextPasswort) -> Result<HashedPasswort, KontoFehler> {
     let mut salt_bytes = [0u8; SALT_BYTES];
     getrandom::fill(&mut salt_bytes).map_err(|_| KontoFehler::ZufallFehlgeschlagen)?;

@@ -14,7 +14,7 @@ use crate::{
         EmailAdresse,
         konto::{KlartextPasswort, NeuePasswortWiederherstellung, SecretToken, hash_password},
     },
-    ports::{ClientKey, Mail, RepositoryError, ThrottleAction},
+    ports::{Mail, RepositoryError, ThrottleAction, ThrottleKey},
     service::UseCase,
 };
 
@@ -42,7 +42,7 @@ pub enum PasswortVergessenFehler {
 #[derive(Debug, Clone)]
 pub struct PasswortVergessen {
     pub email: EmailAdresse,
-    pub client_key: ClientKey,
+    pub throttle_key: ThrottleKey,
 }
 
 #[async_trait]
@@ -54,7 +54,7 @@ impl UseCase<()> for PasswortVergessen {
         let jetzt = ctx.clock().now();
 
         ctx.throttle()
-            .check_and_increment(&self.client_key, ThrottleAction::Wiederherstellung, jetzt)
+            .check_and_increment(&self.throttle_key, ThrottleAction::Wiederherstellung, jetzt)
             .await
             .change_context(PasswortVergessenFehler::Gedrosselt)?;
 
@@ -218,27 +218,54 @@ impl UseCase<()> for PasswortWiederherstellen {
                 ));
             }
 
-            let mut verbraucht = wiederherstellung.clone();
-            verbraucht.verbrauchen(jetzt);
-            uow.wiederherstellungen()
-                .update(&mut verbraucht)
-                .await
-                .map_err(IntoReport::into_report)
-                .change_context(PasswortWiederherstellenFehler::WiederherstellungSpeichern)?;
+            let konto_id = wiederherstellung.konto_id();
+            // Delete-on-spent prevents unbounded token growth; concurrent replay maps to 400.
+            match uow.wiederherstellungen().delete(wiederherstellung).await {
+                Ok(()) => {}
+                Err(err)
+                    if matches!(
+                        err.current_context(),
+                        RepositoryError::NotFound | RepositoryError::VersionMismatch { .. }
+                    ) =>
+                {
+                    return Err(Report::new(
+                        PasswortWiederherstellenFehler::UngültigeAnfrage,
+                    ));
+                }
+                Err(err) => {
+                    return Err(err).map_err(IntoReport::into_report).change_context(
+                        PasswortWiederherstellenFehler::WiederherstellungSpeichern,
+                    );
+                }
+            }
 
             let mut konto = uow
                 .konten()
-                .find_by_id(wiederherstellung.konto_id())
+                .find_by_id(konto_id)
                 .await
                 .map_err(IntoReport::into_report)
                 .change_context(PasswortWiederherstellenFehler::UngültigeAnfrage)?;
 
-            konto.setze_password_hash(password_hash);
+            konto.set_password_hash(password_hash);
+            // Password recovery proves inbox ownership, so verify unverified accounts too.
+            konto.verify(jetzt);
             uow.konten()
                 .update(&mut konto)
                 .await
                 .map_err(IntoReport::into_report)
                 .change_context(PasswortWiederherstellenFehler::KontoSpeichern)?;
+
+            let benutzer = uow
+                .benutzer()
+                .find_by_id(konto.benutzer_id())
+                .await
+                .map_err(IntoReport::into_report)
+                .change_context(PasswortWiederherstellenFehler::KontoSpeichern)?;
+            uow.bestätigungen()
+                .delete_by_email(benutzer.email_address())
+                .await
+                .map_err(IntoReport::into_report)
+                .change_context(PasswortWiederherstellenFehler::WiederherstellungSpeichern)?;
 
             // Every Anmelde-Sitzung of the owner ends, including their access tokens
             // (rule 6, AC-11): whoever held a stolen token is out.

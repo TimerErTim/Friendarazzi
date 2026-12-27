@@ -23,19 +23,37 @@ pub use user::*;
 use chrono::{DateTime, Utc};
 
 use crate::{
-    application::ExecutionContext,
+    ResultReport,
+    application::{ExecutionContext, uow::UnitOfWork},
     domain::{
         Benutzer, BenutzerId,
         konto::{AccessTokenClaims, NeueSession, RefreshToken, SessionId, TokenId},
     },
+    ports::RepositoryError,
 };
 
 #[derive(Debug, Clone)]
 pub struct SessionAusgestellt {
     pub benutzer: Benutzer,
+    pub email_verified: bool,
     pub session_id: SessionId,
     pub refresh_token: RefreshToken,
     pub claims: AccessTokenClaims,
+}
+
+/// Derive whether a Benutzer has at least one verified authentication method.
+pub async fn is_user_verified(
+    uow: &UnitOfWork<'_>,
+    user: &Benutzer,
+) -> ResultReport<bool, RepositoryError> {
+    let Some(konto_id) = user.konto_id() else {
+        return Ok(false);
+    };
+    match uow.konten().find_by_id(konto_id).await {
+        Ok(konto) => Ok(konto.is_verified()),
+        Err(err) if matches!(err.current_context(), RepositoryError::NotFound) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) fn new_session(

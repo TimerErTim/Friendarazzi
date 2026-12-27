@@ -10,7 +10,7 @@ use crate::{
         VisibilityMode,
     },
     ports::{Mail, RepositoryError},
-    service::{EventHandler, create_notification_idempotent},
+    service::{EventHandler, create_notification_idempotent, use_cases::is_user_verified},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -63,7 +63,7 @@ async fn notify_recipients<F, M>(
 ) -> Result<(), Report<GameEventError>>
 where
     F: FnMut(BenutzerId) -> (NeueBenachrichtigung, String),
-    M: FnMut(&Benutzer, &str) -> Option<Mail>,
+    M: FnMut(&Benutzer, bool, &str) -> Option<Mail>,
 {
     let mut first_error: Option<Report<GameEventError>> = None;
 
@@ -100,7 +100,10 @@ where
                 if !created {
                     return Ok(None);
                 }
-                Ok(build_mail(&user, &raw_token))
+                let is_verified = is_user_verified(&uow, &user)
+                    .await
+                    .change_context(GameEventError::Persistence)?;
+                Ok(build_mail(&user, is_verified, &raw_token))
             }
             .await;
 
@@ -175,8 +178,8 @@ impl EventHandler for GameStarted {
             game_id,
             recipients,
             |uid| NeueBenachrichtigung::spiel_gestartet(uid, game_id, self.started_at),
-            |user, token| {
-                user.allows_email(BenachrichtigungArt::SpielGestartet)
+            |user, is_verified, token| {
+                user.allows_email(BenachrichtigungArt::SpielGestartet, is_verified)
                     .then(|| {
                         Mail::spiel_gestartet(
                             user.email_address().clone(),
@@ -293,8 +296,8 @@ impl EventHandler for CaptureUploaded {
                     self.occurred_at,
                 )
             },
-            |user, token| {
-                user.allows_email(BenachrichtigungArt::AufnahmeHochgeladen)
+            |user, is_verified, token| {
+                user.allows_email(BenachrichtigungArt::AufnahmeHochgeladen, is_verified)
                     .then(|| {
                         Mail::aufnahme_hochgeladen(
                             user.email_address().clone(),
@@ -377,8 +380,8 @@ impl EventHandler for GameFinished {
             |uid| {
                 NeueBenachrichtigung::spiel_beendet(uid, game_id, self.winner_id, self.finished_at)
             },
-            |user, token| {
-                user.allows_email(BenachrichtigungArt::SpielBeendet)
+            |user, is_verified, token| {
+                user.allows_email(BenachrichtigungArt::SpielBeendet, is_verified)
                     .then(|| {
                         Mail::spiel_beendet(
                             user.email_address().clone(),

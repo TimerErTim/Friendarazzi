@@ -1,10 +1,12 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   CircleAlert,
   LogIn,
   LogOut,
+  Mail,
   Settings2,
   Ticket,
   UserRound,
@@ -12,12 +14,15 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/api/auth-provider";
+import { ApiError, apiErrorMessage } from "@/api/errors";
 import {
   useAuthMutations,
   useBenutzerQuery,
   useNotificationsQuery,
 } from "@/api/hooks";
+import { friendarazziKeys } from "@/api/query-keys";
 import { Wordmark } from "@/components/brand/wordmark";
+import { useToast } from "@/components/feedback/toast-provider";
 import { PlayerAvatar } from "@/components/friendarazzi/player-avatar";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -35,16 +40,57 @@ import { isNavItemActive, paths, primaryNavItems } from "@/lib/navigation";
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const phase = useAuth();
+  const queryClient = useQueryClient();
   const benutzer = useBenutzerQuery();
   const notifications = useNotificationsQuery();
   const auth = useAuthMutations();
+  const toast = useToast();
   const unreadCount = notifications.data?.unreadCount ?? 0;
   const normalizedPath = pathname.replace(/\/$/, "") || "/";
-  const onAuthRoute = ["/anmeldung", "/registrierung", "/passwort"].includes(
-    normalizedPath,
-  );
+  const onAuthRoute = [
+    "/anmeldung",
+    "/registrierung",
+    "/registrierung/bestaetigen",
+    "/passwort",
+  ].includes(normalizedPath);
   const onLandingPage = normalizedPath === "/";
   const isAuthenticated = phase.status === "authenticated";
+  const isUnverified = Boolean(
+    isAuthenticated && benutzer.data && !benutzer.data.emailVerified,
+  );
+
+  function resendVerification() {
+    auth.resendVerificationEmail.mutate(undefined, {
+      onSuccess: () => {
+        toast.success(
+          "resend-verification",
+          "Bestätigungs-Mail erneut gesendet – schau in dein Postfach.",
+        );
+      },
+      onError: (err) => {
+        if (err instanceof ApiError && err.status === 409) {
+          void queryClient.invalidateQueries({
+            queryKey: friendarazziKeys.benutzer(),
+          });
+          toast.success(
+            "resend-verification-done",
+            "Deine E-Mail-Adresse ist bereits bestätigt.",
+          );
+          return;
+        }
+        toast.error(
+          "resend-verification-err",
+          apiErrorMessage(err, {
+            tooManyRequests:
+              "Du hast gerade zu viele Bestätigungs-Mails angefordert. Bitte warte bis zu einer Stunde und versuche es erneut.",
+            fallback:
+              "Konnte gerade keine neue Bestätigungs-Mail senden. Bitte versuche es gleich erneut.",
+          }) ??
+            "Konnte gerade keine neue Bestätigungs-Mail senden. Bitte versuche es gleich erneut.",
+        );
+      },
+    });
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink">
@@ -156,11 +202,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <Button
                       size="icon"
                       variant="ghost"
-                      aria-label="Profilmenü öffnen"
+                      aria-label={
+                        isUnverified
+                          ? "Profilmenü öffnen – E-Mail-Adresse noch nicht bestätigt"
+                          : "Profilmenü öffnen"
+                      }
+                      title={
+                        isUnverified
+                          ? "E-Mail-Adresse noch nicht bestätigt"
+                          : undefined
+                      }
                       disabled={
                         auth.logout.isPending || auth.deleteAccount.isPending
                       }
-                      className="size-12 p-0"
+                      className="relative size-12 p-0"
                     >
                       <PlayerAvatar
                         user={benutzer.data}
@@ -169,6 +224,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         showMedalBadge
                         alwaysShowMedalBadge
                       />
+                      {isUnverified ? (
+                        <span
+                          aria-hidden="true"
+                          className="brutal-shadow-sm absolute -top-0.5 -right-0.5 inline-flex size-5 items-center justify-center rounded-full border-2 border-strong bg-primary font-mono text-xs leading-none font-bold text-primary-foreground"
+                        >
+                          !
+                        </span>
+                      ) : null}
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-64">
@@ -180,6 +243,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         {benutzer.data.effectiveTitle}
                       </span>
                     </DropdownMenuLabel>
+                    {isUnverified ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <div className="px-2 py-1.5 text-xs font-medium text-secondary">
+                          E-Mail noch unbestätigt (
+                          <span className="font-mono font-bold text-ink">
+                            {benutzer.data.eMailAdresse}
+                          </span>
+                          )
+                        </div>
+                        <DropdownMenuItem
+                          disabled={auth.resendVerificationEmail.isPending}
+                          onSelect={resendVerification}
+                        >
+                          <Mail aria-hidden="true" />
+                          {auth.resendVerificationEmail.isPending
+                            ? "Wird gesendet …"
+                            : "Bestätigungs-Mail erneut senden"}
+                        </DropdownMenuItem>
+                      </>
+                    ) : null}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem asChild>
                       <Link href={paths.profil}>

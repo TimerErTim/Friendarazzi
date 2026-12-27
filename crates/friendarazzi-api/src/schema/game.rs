@@ -168,6 +168,27 @@ pub struct GameSummary {
     pub created_at: DateTime<Utc>,
 }
 
+/// Safe public game preview returned for invite links before signing in.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "openapi", derive(poem_openapi::Object))]
+#[cfg_attr(feature = "openapi", oai(rename_all = "camelCase"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameInvitePreview {
+    /// Short invite code.
+    pub invite_code: String,
+    /// Game title.
+    pub title: String,
+    /// Board side length (3, 4, or 5).
+    pub grid_size: u8,
+    /// Proof visibility mode.
+    pub visibility_mode: VisibilityMode,
+    /// Current lifecycle state.
+    pub status: GameStatus,
+    /// Number of currently joined players.
+    pub player_count: u32,
+}
+
 /// Complete adaptive state of a game for `/games?id=...`.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(poem_openapi::Object))]

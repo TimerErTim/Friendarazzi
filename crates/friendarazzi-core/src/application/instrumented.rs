@@ -9,11 +9,12 @@ use crate::ResultReport;
 use crate::application::instrumented_repos::RepoStorage;
 use crate::application::uow::UnitOfWorkImpl;
 use crate::ports::{
-    BenachrichtigungRepository, BenutzerRepository, BoardRepository, CaptureRepository, ClientKey,
+    BenachrichtigungRepository, BenutzerRepository, BoardRepository, CaptureRepository,
     DeckRepository, EmailBestätigungRepository, EventQueue, EventQueueError, GameRepository,
     KontoRepository, Mail, MailError, MailSender, ObjectStore, ObjectStoreError, ObjectStream,
     PasswortWiederherstellungRepository, PdfDokument, PdfRenderError, PdfRenderer,
     RepositoryResult, RngSource, SessionRepository, Throttle, ThrottleAction, ThrottleError,
+    ThrottleKey,
 };
 use crate::service::Event;
 
@@ -78,43 +79,43 @@ impl InstrumentedThrottle {
 
 #[async_trait]
 impl Throttle for InstrumentedThrottle {
-    #[instrument(skip(self, client), fields(action = action.as_str(), ip = %client.ip), level = "debug", err(Debug))]
+    #[instrument(skip(self, key), fields(action = action.as_str(), throttle_key = %key), level = "debug", err(Debug))]
     async fn check(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ResultReport<(), ThrottleError> {
-        self.inner.check(client, action, now).await
+        self.inner.check(key, action, now).await
     }
 
-    #[instrument(skip(self, client), fields(action = action.as_str(), ip = %client.ip), level = "debug", err(Debug))]
+    #[instrument(skip(self, key), fields(action = action.as_str(), throttle_key = %key), level = "debug", err(Debug))]
     async fn increment(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ResultReport<(), ThrottleError> {
-        self.inner.increment(client, action, now).await
+        self.inner.increment(key, action, now).await
     }
 
-    #[instrument(skip(self, client), fields(action = action.as_str(), ip = %client.ip), level = "debug", err(Debug))]
+    #[instrument(skip(self, key), fields(action = action.as_str(), throttle_key = %key), level = "debug", err(Debug))]
     async fn check_and_increment(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: chrono::DateTime<chrono::Utc>,
     ) -> ResultReport<(), ThrottleError> {
-        self.inner.check_and_increment(client, action, now).await
+        self.inner.check_and_increment(key, action, now).await
     }
 
-    #[instrument(skip(self, client), fields(action = action.as_str(), ip = %client.ip), level = "debug", err(Debug))]
+    #[instrument(skip(self, key), fields(action = action.as_str(), throttle_key = %key), level = "debug", err(Debug))]
     async fn reset(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
     ) -> ResultReport<(), ThrottleError> {
-        self.inner.reset(client, action).await
+        self.inner.reset(key, action).await
     }
 }
 

@@ -13,10 +13,10 @@ use friendarazzi_core::{
         konto::{AccessTokenClaims, KlartextPasswort, SecretToken, SessionId},
         target_quotas_for_author,
     },
-    ports::{ClientKey, Clock, RepositoryError, Signing},
+    ports::{Clock, RepositoryError, Signing, ThrottleKey},
     service::{
-        CreateGame, DraftPromptInput, JoinGame, LockDraftPrompts, RegistrierungAbschließen,
-        RegistrierungStarten, SaveDraftPrompts, SessionPrüfen, StartDrafting, StartReadyGames,
+        CreateGame, DraftPromptInput, EmailBestätigen, JoinGame, LockDraftPrompts, Registrieren,
+        SaveDraftPrompts, SessionPrüfen, StartDrafting, StartReadyGames,
     },
 };
 use friendarazzi_fakes::{FakeMailSender, FixedClock, FixedRng};
@@ -125,27 +125,28 @@ pub fn jetzt() -> DateTime<Utc> {
 pub const TEST_PASSWORT: &str = "korrekt-pferd-batterie";
 
 pub async fn register_user(harness: &Harness, email: &str) -> AuthContext {
-    let client_key = ClientKey::new("127.0.0.1".parse().unwrap(), email.to_owned());
-    harness
+    let throttle_key = ThrottleKey::ip("127.0.0.1".parse().unwrap());
+    let session = harness
         .app()
         .execute(
             AuthContext::Anonymous,
-            RegistrierungStarten {
+            Registrieren {
                 email: EmailAdresse::normalisiert(email).unwrap(),
-                client_key: client_key.clone(),
+                passwort: KlartextPasswort::neu(TEST_PASSWORT).unwrap(),
+                display_name: None,
+                throttle_key,
             },
         )
         .await
         .unwrap();
     let token = SecretToken::try_from(harness.letztes_token().as_str()).unwrap();
-    let session = harness
+    harness
         .app()
         .execute(
             AuthContext::Anonymous,
-            RegistrierungAbschließen {
+            EmailBestätigen {
                 token,
-                passwort: KlartextPasswort::neu(TEST_PASSWORT).unwrap(),
-                client_key,
+                throttle_key,
             },
         )
         .await

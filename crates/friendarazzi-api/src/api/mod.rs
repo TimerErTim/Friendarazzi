@@ -14,16 +14,17 @@ use friendarazzi_core::{
         can_view_blurred_capture, can_view_full_capture, compute_game_awards,
         target_quotas_for_author,
     },
-    ports::{ClientKey, ObjectStream, RepositoryError, ThrottleAction},
+    ports::{ObjectStream, RepositoryError, ThrottleAction, ThrottleKey},
     service::{
         Abmeldung, AbmeldungFehler, AlleBenachrichtigungenAlsGelesenMarkieren, Anmeldung,
         AnmeldungFehler, BenachrichtigungAbbestellenMitToken, BenachrichtigungAlsGelesenMarkieren,
         BenachrichtigungUseCaseError, BenachrichtigungsEinstellungenAktualisieren, BenutzerLöschen,
-        BenutzerLöschenFehler, CaptureUseCaseError, Erneuerung, ErneuerungFehler, GameUseCaseError,
-        LockDraftPrompts, PasswortVergessen, PasswortVergessenFehler, PasswortWiederherstellen,
-        PasswortWiederherstellenFehler, ProfileUseCaseError, RegistrierungAbschliessenFehler,
-        RegistrierungAbschließen, RegistrierungStarten, RegistrierungStartenFehler,
-        SessionAusgestellt, StartDrafting, SubmitCapture, UnlockDraftPrompts, UploadAvatar,
+        BenutzerLöschenFehler, CaptureUseCaseError, EmailBestätigen, EmailBestätigenFehler,
+        EmailBestätigungErneutSenden, EmailBestätigungSendenFehler, Erneuerung, ErneuerungFehler,
+        GameUseCaseError, LockDraftPrompts, PasswortVergessen, PasswortVergessenFehler,
+        PasswortWiederherstellen, PasswortWiederherstellenFehler, ProfileUseCaseError,
+        Registrieren, RegistrierenFehler, SessionAusgestellt, StartDrafting, SubmitCapture,
+        UnlockDraftPrompts, UploadAvatar, is_user_verified,
     },
 };
 use tracing::warn;
@@ -34,7 +35,7 @@ pub mod requests;
 use self::errors::{GameReadError, MediaReadError, NotificationReadError, ProfileReadError};
 use crate::schema::{
     AuthenticatedBenutzer, BoardTileView, BoardView, BuildVersion, CaptureFeedItem, CaptureOutcome,
-    DraftTargetQuota, GalleryGameGroup, GameDetail, GameSummary, GridCoordinate,
+    DraftTargetQuota, GalleryGameGroup, GameDetail, GameInvitePreview, GameSummary, GridCoordinate,
     NotificationPreferences, NotificationView, NotificationsInbox, PlayerBadge,
     PromptSubmissionView, StarterDeck, SuperlativeKind, SuperlativeView, UnsubscribeOutcome,
     UserGallery, UserProfile,
@@ -185,29 +186,23 @@ impl FriendarazziAppApi {
 
     pub async fn game_by_invite_code(
         &self,
-        auth: AuthContext,
         code: String,
-    ) -> ResultReport<GameSummary, GameReadError> {
-        let invite_code = InviteCode::new(code).change_context(GameReadError::BadRequest)?;
+        throttle_key: ThrottleKey,
+    ) -> ResultReport<GameInvitePreview, GameReadError> {
         self.app
-            .execute_fn(auth, async |ctx| {
-                let user_id = ctx
-                    .auth()
-                    .require_benutzer_id()
-                    .change_context(GameReadError::Unauthorized)?;
+            .execute_fn(AuthContext::Anonymous, async |ctx| {
                 let now = ctx.clock().now();
+                ctx.throttle()
+                    .check_and_increment(&throttle_key, ThrottleAction::InvitePreview, now)
+                    .await
+                    .change_context(GameReadError::Throttled)?;
+                let invite_code =
+                    InviteCode::new(code).change_context(GameReadError::BadRequest)?;
                 let uow = ctx
                     .enter()
                     .await
                     .change_context(GameReadError::Persistence)?;
                 let res = async {
-                    let default_watch = match uow.benutzer().find_by_id(user_id).await {
-                        Ok(u) => u.default_watch_games(),
-                        Err(err) if matches!(err.current_context(), RepositoryError::NotFound) => {
-                            true
-                        }
-                        Err(err) => return Err(err).change_context(GameReadError::Persistence),
-                    };
                     let game = match uow.games().find_by_invite_code(&invite_code).await {
                         Ok(g) => g.into_data(),
                         Err(err) if matches!(err.current_context(), RepositoryError::NotFound) => {
@@ -215,24 +210,14 @@ impl FriendarazziAppApi {
                         }
                         Err(err) => return Err(err).change_context(GameReadError::Persistence),
                     };
-                    let winner = match &game {
-                        Game::Completed(c) => {
-                            let winner_id = c.winner_user_id();
-                            uow.benutzer().find_by_id(winner_id).await.ok().map(|b| {
-                                badge_from_benutzer(
-                                    &b.into_data(),
-                                    false,
-                                    game.host_user_id() == winner_id,
-                                )
-                            })
-                        }
-                        Game::Lobby(_) | Game::Drafting(_) | Game::Active(_) => None,
-                    };
-                    let mut summary = game_to_summary(&game, Some(user_id), None, winner, now);
-                    if game.player_watching(user_id).is_none() {
-                        summary.watching = default_watch;
-                    }
-                    Ok::<_, Report<GameReadError>>(summary)
+                    Ok::<_, Report<GameReadError>>(GameInvitePreview {
+                        invite_code: game.invite_code().as_str().to_owned(),
+                        title: game.title().as_str().to_owned(),
+                        grid_size: game.grid_size() as u8,
+                        visibility_mode: game.visibility_mode().into(),
+                        status: (&game).into(),
+                        player_count: game.players().len() as u32,
+                    })
                 }
                 .await;
                 uow.finish(res, GameReadError::Persistence).await
@@ -914,31 +899,37 @@ impl FriendarazziAppApi {
 
     // ---------------------------------------------------------------- Registration & Login
 
-    pub async fn registrierung_starten(
+    pub async fn registrieren(
         &self,
-        anfrage: requests::RegistrierungStartRequest,
-        client_key: ClientKey,
-    ) -> ResultReport<(), RegistrierungStartenFehler> {
-        let use_case: RegistrierungStarten = anfrage.in_use_case(client_key)?;
+        anfrage: requests::RegistrierungRequest,
+        throttle_key: ThrottleKey,
+    ) -> ResultReport<SessionAusgestellt, RegistrierenFehler> {
+        let use_case: Registrieren = anfrage.in_use_case(throttle_key)?;
         self.app.execute(AuthContext::Anonymous, use_case).await
     }
 
-    pub async fn registrierung_abschließen(
+    pub async fn email_bestätigen(
         &self,
-        anfrage: requests::RegistrierungAbschlussRequest,
-        client_key: ClientKey,
-    ) -> ResultReport<SessionAusgestellt, RegistrierungAbschliessenFehler> {
-        let use_case: RegistrierungAbschließen = anfrage.in_use_case(client_key)?;
-        let ausgestellt = self.app.execute(AuthContext::Anonymous, use_case).await?;
-        Ok(ausgestellt)
+        anfrage: requests::EmailBestaetigenRequest,
+        throttle_key: ThrottleKey,
+    ) -> ResultReport<(), EmailBestätigenFehler> {
+        let use_case: EmailBestätigen = anfrage.in_use_case(throttle_key)?;
+        self.app.execute(AuthContext::Anonymous, use_case).await
+    }
+
+    pub async fn email_bestätigung_erneut_senden(
+        &self,
+        auth: AuthContext,
+    ) -> ResultReport<(), EmailBestätigungSendenFehler> {
+        self.app.execute(auth, EmailBestätigungErneutSenden).await
     }
 
     pub async fn anmelden(
         &self,
         anfrage: requests::AnmeldungRequest,
-        client_key: ClientKey,
+        throttle_key: ThrottleKey,
     ) -> ResultReport<SessionAusgestellt, AnmeldungFehler> {
-        let use_case: Anmeldung = anfrage.in_use_case(client_key)?;
+        let use_case: Anmeldung = anfrage.in_use_case(throttle_key)?;
         let ausgestellt = self.app.execute(AuthContext::Anonymous, use_case).await?;
         Ok(ausgestellt)
     }
@@ -946,12 +937,12 @@ impl FriendarazziAppApi {
     pub async fn session_erneuern(
         &self,
         refresh_token: String,
-        client_key: ClientKey,
+        throttle_key: ThrottleKey,
     ) -> ResultReport<SessionAusgestellt, ErneuerungFehler> {
         let jetzt = self.app.clock.now();
         self.app
             .throttle
-            .check(&client_key, ThrottleAction::Erneuerung, jetzt)
+            .check(&throttle_key, ThrottleAction::Erneuerung, jetzt)
             .await
             .change_context(ErneuerungFehler::Gedrosselt)?;
 
@@ -963,7 +954,7 @@ impl FriendarazziAppApi {
                 if let Err(fehler) = self
                     .app
                     .throttle
-                    .increment(&client_key, ThrottleAction::Erneuerung, jetzt)
+                    .increment(&throttle_key, ThrottleAction::Erneuerung, jetzt)
                     .await
                 {
                     warn!(fehler = %fehler, "der Erneuerungsversuch konnte nicht gezählt werden");
@@ -978,7 +969,7 @@ impl FriendarazziAppApi {
                 AuthContext::Anonymous,
                 Erneuerung {
                     refresh_token,
-                    client_key,
+                    throttle_key,
                 },
             )
             .await?;
@@ -992,9 +983,9 @@ impl FriendarazziAppApi {
     pub async fn passwort_vergessen(
         &self,
         anfrage: requests::PasswortVergessenRequest,
-        client_key: ClientKey,
+        throttle_key: ThrottleKey,
     ) -> ResultReport<(), PasswortVergessenFehler> {
-        let use_case: PasswortVergessen = anfrage.in_use_case(client_key)?;
+        let use_case: PasswortVergessen = anfrage.in_use_case(throttle_key)?;
         self.app.execute(AuthContext::Anonymous, use_case).await
     }
 
@@ -1030,11 +1021,18 @@ impl FriendarazziAppApi {
                             return Err(err).change_context(ProfileReadError::Persistence);
                         }
                     };
-                    Ok(benutzer)
+                    let email_verified = is_user_verified(&uow, &benutzer)
+                        .await
+                        .change_context(ProfileReadError::Persistence)?;
+                    Ok((benutzer, email_verified))
                 }
                 .await;
-                let benutzer = uow.finish(ergebnis, ProfileReadError::Persistence).await?;
-                Ok(benutzer.into())
+                let (benutzer, email_verified) =
+                    uow.finish(ergebnis, ProfileReadError::Persistence).await?;
+                Ok(AuthenticatedBenutzer::from_benutzer(
+                    benutzer,
+                    email_verified,
+                ))
             })
             .await
     }

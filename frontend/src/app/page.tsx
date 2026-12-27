@@ -20,7 +20,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/api/auth-provider";
-import { apiErrorMessage } from "@/api/errors";
+import { ApiError, apiErrorMessage } from "@/api/errors";
 import {
   type BoardTileView,
   type CaptureFeedItem,
@@ -564,6 +564,7 @@ function AuthenticatedHome() {
     VisibilityMode.Undercover,
   );
   const [inviteCode, setInviteCode] = useState("");
+  const [joinError, setJoinError] = useState<string | null>(null);
   const [boardViewMode, setBoardViewMode] = useState<HuntViewMode>(() =>
     loadHuntViewMode(),
   );
@@ -666,17 +667,22 @@ function AuthenticatedHome() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    const created = await mutations.createGame.mutateAsync({
-      title,
-      gridSize: Number(gridSize),
-      visibilityMode,
-    });
-    setCreateOpen(false);
-    router.push(gameHref(created.id));
+    try {
+      const created = await mutations.createGame.mutateAsync({
+        title,
+        gridSize: Number(gridSize),
+        visibilityMode,
+      });
+      setCreateOpen(false);
+      router.push(gameHref(created.id));
+    } catch {
+      // Surfaced via mutations.createGame.error inside the dialog.
+    }
   }
 
   async function handleJoinSubmit(e: React.FormEvent) {
     e.preventDefault();
+    setJoinError(null);
     const trimmed = inviteCode.trim().toUpperCase();
     if (!trimmed) {
       router.push(paths.join);
@@ -685,7 +691,13 @@ function AuthenticatedHome() {
     try {
       const joined = await mutations.joinGame.mutateAsync(trimmed);
       router.push(gameHref(joined.id));
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setJoinError(
+          "Bitte bestätige zuerst deine E-Mail-Adresse, um einem weiteren Spiel beizutreten.",
+        );
+        return;
+      }
       router.push(joinHref(trimmed));
     }
   }
@@ -740,6 +752,7 @@ function AuthenticatedHome() {
             {mutations.joinGame.isPending ? "Tritt bei …" : "Beitreten"}
           </Button>
         </form>
+        {joinError ? <Alert variant="error">{joinError}</Alert> : null}
       </section>
 
       {/* Central Playing Hub: All Running Bingo Boards, Unified Target List, or Focus */}

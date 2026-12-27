@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Single-step signup & immediate play: new players register in one step (email, password, optional display name) with explicit duplicate-email feedback, start playing immediately for one round while unverified, and can confirm their email via `/registrierung/bestaetigen?token=...` (or resend the link from the `!` indicator in the profile menu or `/optionen`) to unlock unlimited games and game-event emails.
+- Public invite ticket preview: guests opening `/join?code=...` see the safe game title, grid size, player count, and status before creating an account or signing in.
 - Target-grouped board view (`Nach Ziel`) alongside the classic Bingo board (`Brett`) and dedicated highlighted `Fokus` tab in both active games and the Home hub (plus the post-game target overview), alongside per-task focus pinning (with a symbolic pin on board tiles), instant prompt/target search, an in-game `?` rules & visibility guide, and a dismissible first-capture tip.
 - Dedicated `Collections` view (`/collections`) bringing together personal photo galleries (`Erwischt` / `Geschossen`) and unlocked rank titles.
 - Persistent in-app notification inbox (`/benachrichtigungen`) with unread badge counter, mark-read / mark-all-read controls, and deep links directly to started/completed games (`/games?id=...`) or directly into the photo inspection lightbox for new captures (`/games?id=...&capture=...`).

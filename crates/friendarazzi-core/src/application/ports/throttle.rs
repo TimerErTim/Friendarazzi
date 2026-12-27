@@ -2,44 +2,48 @@ use std::net::IpAddr;
 
 use chrono::{DateTime, Duration, Utc};
 
-use crate::application::ResultReport;
+use crate::{application::ResultReport, domain::BenutzerId};
 
-/// What a client is trying to do, so each action has its own budget.
+/// What a caller is trying to do, so each action has its own budget.
 ///
-/// Variants keep the German use-case nouns they name (`Anmeldung`, `RegistrierungStart`,
+/// Variants keep the German use-case nouns they name (`Anmeldung`, `Registrierung`,
 /// …): those are domain language. The type itself is application code and is English.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThrottleAction {
     /// Failed logins: 20 per 15 minutes (SPEC-konto rule 5, AC-15).
     Anmeldung,
-    /// Registration step 1: 5 per hour (rule 5, AC-16).
-    RegistrierungStart,
-    /// Registration step 2: 5 per hour (rule 5, AC-16).
-    RegistrierungAbschluss,
+    /// Single-step registration: 20 per hour per IP (allows party Wi-Fi groups).
+    Registrierung,
+    /// Confirmation link verification: 20 per hour per IP.
+    EmailBestätigung,
+    /// Confirmation email resend: 3 per hour per user.
+    EmailBestätigungErneut,
     /// Password recovery request: 5 per hour (rule 5, AC-16).
     Wiederherstellung,
     /// Session renewal: 5 per hour (rule 5, AC-16).
     Erneuerung,
+    /// Public invite preview lookup: 60 per 15 minutes per IP.
+    InvitePreview,
 }
 
 impl ThrottleAction {
-    /// Failed attempts allowed inside one window.
+    /// Attempts allowed inside one window.
     pub fn threshold(self) -> u32 {
         match self {
-            Self::Anmeldung => 20,
-            Self::RegistrierungStart
-            | Self::RegistrierungAbschluss
-            | Self::Wiederherstellung
-            | Self::Erneuerung => 5,
+            Self::InvitePreview => 60,
+            Self::Anmeldung | Self::Registrierung | Self::EmailBestätigung => 20,
+            Self::EmailBestätigungErneut => 3,
+            Self::Wiederherstellung | Self::Erneuerung => 5,
         }
     }
 
     /// Length of the window the threshold applies to.
     pub fn window(self) -> Duration {
         match self {
-            Self::Anmeldung => Duration::minutes(15),
-            Self::RegistrierungStart
-            | Self::RegistrierungAbschluss
+            Self::Anmeldung | Self::InvitePreview => Duration::minutes(15),
+            Self::Registrierung
+            | Self::EmailBestätigung
+            | Self::EmailBestätigungErneut
             | Self::Wiederherstellung
             | Self::Erneuerung => Duration::hours(1),
         }
@@ -49,29 +53,39 @@ impl ThrottleAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Anmeldung => "anmeldung",
-            Self::RegistrierungStart => "registrierung-start",
-            Self::RegistrierungAbschluss => "registrierung-abschluss",
+            Self::Registrierung => "registrierung",
+            Self::EmailBestätigung => "email-bestaetigung",
+            Self::EmailBestätigungErneut => "email-bestaetigung-erneut",
             Self::Wiederherstellung => "wiederherstellung",
             Self::Erneuerung => "erneuerung",
+            Self::InvitePreview => "invite-preview",
         }
     }
 }
 
-/// Who is being throttled: one client, identified by its IP and a client fingerprint.
-///
-/// Never an E-Mail-Adresse. A per-address limit would let anyone lock an owner out by
-/// guessing their address (SPEC-konto rule 5, Q-16).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ClientKey {
-    pub ip: IpAddr,
-    pub fingerprint: String,
+/// Who is being throttled: either an IP address (unauthenticated routes) or a user ID
+/// (authenticated routes). Never an email address, and never spoofable client headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThrottleKey {
+    Ip(IpAddr),
+    User(BenutzerId),
 }
 
-impl ClientKey {
-    pub fn new(ip: IpAddr, fingerprint: impl Into<String>) -> Self {
-        Self {
-            ip,
-            fingerprint: fingerprint.into(),
+impl ThrottleKey {
+    pub fn ip(ip: IpAddr) -> Self {
+        Self::Ip(ip)
+    }
+
+    pub fn user(user_id: BenutzerId) -> Self {
+        Self::User(user_id)
+    }
+}
+
+impl std::fmt::Display for ThrottleKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ip(ip) => write!(f, "ip:{ip}"),
+            Self::User(id) => write!(f, "user:{}", id.0),
         }
     }
 }
@@ -88,18 +102,18 @@ pub enum ThrottleError {
 /// thresholds above are the product rule, the store is an adapter choice.
 #[async_trait::async_trait]
 pub trait Throttle: Send + Sync {
-    /// Check whether this client has exhausted an action's failure budget.
+    /// Check whether this caller has exhausted an action's budget.
     async fn check(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: DateTime<Utc>,
     ) -> ResultReport<(), ThrottleError>;
 
-    /// Count an invalid attempt toward the action's failure budget.
+    /// Count an invalid attempt toward the action's budget.
     async fn increment(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: DateTime<Utc>,
     ) -> ResultReport<(), ThrottleError>;
@@ -107,15 +121,15 @@ pub trait Throttle: Send + Sync {
     /// Count an attempt and refuse it once the budget is exhausted.
     async fn check_and_increment(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
         now: DateTime<Utc>,
     ) -> ResultReport<(), ThrottleError>;
 
-    /// Forget one action's counter for this client after a successful login (rule 5).
+    /// Forget one action's counter for this caller after a successful login (rule 5).
     async fn reset(
         &self,
-        client: &ClientKey,
+        key: &ThrottleKey,
         action: ThrottleAction,
     ) -> ResultReport<(), ThrottleError>;
 }
@@ -128,9 +142,16 @@ mod tests {
     fn schwellen_entsprechen_der_spezifikation() {
         assert_eq!(ThrottleAction::Anmeldung.threshold(), 20);
         assert_eq!(ThrottleAction::Anmeldung.window(), Duration::minutes(15));
+        assert_eq!(ThrottleAction::InvitePreview.threshold(), 60);
+        assert_eq!(
+            ThrottleAction::InvitePreview.window(),
+            Duration::minutes(15)
+        );
+        assert_eq!(ThrottleAction::Registrierung.threshold(), 20);
+        assert_eq!(ThrottleAction::Registrierung.window(), Duration::hours(1));
+        assert_eq!(ThrottleAction::EmailBestätigung.threshold(), 20);
+        assert_eq!(ThrottleAction::EmailBestätigungErneut.threshold(), 3);
         for aktion in [
-            ThrottleAction::RegistrierungStart,
-            ThrottleAction::RegistrierungAbschluss,
             ThrottleAction::Wiederherstellung,
             ThrottleAction::Erneuerung,
         ] {

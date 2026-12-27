@@ -16,7 +16,10 @@ pub use benachrichtigung::{
     BenachrichtigungId, BenachrichtigungsEinstellungen, NeueBenachrichtigung, PreferenceToggle,
     UNSUBSCRIBE_TOKEN_LIFETIME,
 };
-pub use benutzer::{Benutzer, BenutzerId, NeuerBenutzer, ProfileError, RANK_TIERS};
+pub use benutzer::{
+    Benutzer, BenutzerId, MAX_DISPLAY_NAME_CHARS, NeuerBenutzer, ProfileError, RANK_TIERS,
+    UNVERIFIED_LIFETIME_GAME_LIMIT, validate_display_name,
+};
 pub use board::{
     Board, BoardCoordinates, BoardError, BoardId, BoardTile, BoardTileAssignment, BoardTileId,
     NewBoard,

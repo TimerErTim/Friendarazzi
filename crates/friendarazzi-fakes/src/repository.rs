@@ -658,6 +658,12 @@ impl FakeKontoRepository {
 impl KontoRepository for FakeKontoRepository {
     async fn create(&self, konto: NeuesKonto) -> RepositoryResult<Versioned<Konto>> {
         let mut konten = self.datastore.konten();
+        if konten
+            .values()
+            .any(|existing| existing.benutzer_id() == konto.benutzer_id())
+        {
+            return Err(Report::new(RepositoryError::Conflict));
+        }
         let id = KontoId(Uuid::new_v4());
         let erstellt = Versioned::init(Konto::neu(id, konto));
         konten.insert(id, erstellt.clone());

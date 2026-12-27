@@ -5,39 +5,41 @@
 use error_stack::{Report, ResultExt};
 use friendarazzi_core::{
     domain,
-    ports::ClientKey,
+    ports::ThrottleKey,
     service::{
-        Anmeldung, AnmeldungFehler, BenutzerLöschen, BenutzerLöschenFehler, PasswortVergessen,
-        PasswortVergessenFehler, PasswortWiederherstellen, PasswortWiederherstellenFehler,
-        RegistrierungAbschliessenFehler, RegistrierungAbschließen, RegistrierungStarten,
-        RegistrierungStartenFehler,
+        Anmeldung, AnmeldungFehler, BenutzerLöschen, BenutzerLöschenFehler, EmailBestätigen,
+        EmailBestätigenFehler, PasswortVergessen, PasswortVergessenFehler,
+        PasswortWiederherstellen, PasswortWiederherstellenFehler, Registrieren, RegistrierenFehler,
     },
 };
 
 use crate::schema::EmailAdresse;
 
-/// Registration step 1: the address to confirm.
+/// Single-step registration with e-mail address, password, and optional display name.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(poem_openapi::Object))]
 #[cfg_attr(feature = "openapi", oai(rename_all = "camelCase"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RegistrierungStartRequest {
-    /// The address to send the confirmation mail to. Its format is validated.
+pub struct RegistrierungRequest {
+    /// E-mail address of the new account.
     pub e_mail_adresse: EmailAdresse,
+    /// Chosen account password (checked against the password policy).
+    pub passwort: String,
+    /// Optional display name shown in lobbies and boards.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
-/// Registration step 2: the mailed token and the chosen password.
+/// Confirm the caller's e-mail address with the single-use verification token.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(poem_openapi::Object))]
 #[cfg_attr(feature = "openapi", oai(rename_all = "camelCase"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RegistrierungAbschlussRequest {
-    /// The single-use token from the confirmation mail.
+pub struct EmailBestaetigenRequest {
+    /// The single-use verification token from the confirmation mail.
     pub token: String,
-    /// The password to set. It is checked against the password policy.
-    pub passwort: String,
 }
 
 /// Sign-in with the account's e-mail address and password.
@@ -90,36 +92,53 @@ pub struct BenutzerLoeschungRequest {
     pub bestaetigt: bool,
 }
 
-impl RegistrierungStartRequest {
+impl RegistrierungRequest {
     pub fn in_use_case(
         self,
-        client_key: ClientKey,
-    ) -> Result<RegistrierungStarten, Report<RegistrierungStartenFehler>> {
+        throttle_key: ThrottleKey,
+    ) -> Result<Registrieren, Report<RegistrierenFehler>> {
         let email = domain::EmailAdresse::try_from(self.e_mail_adresse)
-            .change_context(RegistrierungStartenFehler::UngültigeAnfrage)?;
-        Ok(RegistrierungStarten { email, client_key })
+            .change_context(RegistrierenFehler::InvalidRequest)?;
+        let passwort = domain::konto::KlartextPasswort::try_from(self.passwort)
+            .change_context(RegistrierenFehler::InvalidRequest)?;
+        let display_name = match self.display_name {
+            Some(raw) if !raw.trim().is_empty() => {
+                let name = domain::NonEmptyString::neu(raw)
+                    .change_context(RegistrierenFehler::InvalidRequest)?;
+                domain::validate_display_name(&name)
+                    .change_context(RegistrierenFehler::InvalidRequest)?;
+                Some(name)
+            }
+            _ => None,
+        };
+        Ok(Registrieren {
+            email,
+            passwort,
+            display_name,
+            throttle_key,
+        })
     }
 }
 
-impl RegistrierungAbschlussRequest {
+impl EmailBestaetigenRequest {
     pub fn in_use_case(
         self,
-        client_key: ClientKey,
-    ) -> Result<RegistrierungAbschließen, Report<RegistrierungAbschliessenFehler>> {
+        throttle_key: ThrottleKey,
+    ) -> Result<EmailBestätigen, Report<EmailBestätigenFehler>> {
         let token = domain::konto::SecretToken::try_from(self.token)
-            .change_context(RegistrierungAbschliessenFehler::UngültigeAnfrage)?;
-        let passwort = domain::konto::KlartextPasswort::try_from(self.passwort)
-            .change_context(RegistrierungAbschliessenFehler::UngültigeAnfrage)?;
-        Ok(RegistrierungAbschließen {
+            .change_context(EmailBestätigenFehler::InvalidLink)?;
+        Ok(EmailBestätigen {
             token,
-            passwort,
-            client_key,
+            throttle_key,
         })
     }
 }
 
 impl AnmeldungRequest {
-    pub fn in_use_case(self, client_key: ClientKey) -> Result<Anmeldung, Report<AnmeldungFehler>> {
+    pub fn in_use_case(
+        self,
+        throttle_key: ThrottleKey,
+    ) -> Result<Anmeldung, Report<AnmeldungFehler>> {
         let email = domain::EmailAdresse::try_from(self.e_mail_adresse)
             .change_context(AnmeldungFehler::ZugangsdatenFalsch)?;
         // A Passwort that breaks the length rule cannot be right, but it is also not a
@@ -129,7 +148,7 @@ impl AnmeldungRequest {
         Ok(Anmeldung {
             email,
             passwort,
-            client_key,
+            throttle_key,
         })
     }
 }
@@ -137,12 +156,15 @@ impl AnmeldungRequest {
 impl PasswortVergessenRequest {
     pub fn in_use_case(
         self,
-        client_key: ClientKey,
+        throttle_key: ThrottleKey,
     ) -> Result<PasswortVergessen, Report<PasswortVergessenFehler>> {
         // A malformed address is answered like a free one: no address oracle.
         let email = domain::EmailAdresse::try_from(self.e_mail_adresse)
             .change_context(PasswortVergessenFehler::UngültigeAnfrage)?;
-        Ok(PasswortVergessen { email, client_key })
+        Ok(PasswortVergessen {
+            email,
+            throttle_key,
+        })
     }
 }
 

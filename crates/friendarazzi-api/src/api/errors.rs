@@ -11,6 +11,8 @@ pub enum GameReadError {
     NotFound,
     #[error("ungültige Anfrage")]
     BadRequest,
+    #[error("zu viele Versuche; bitte später erneut versuchen")]
+    Throttled,
     #[error("Spieldaten konnten nicht geladen werden")]
     Persistence,
 }

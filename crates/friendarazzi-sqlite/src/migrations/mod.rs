@@ -14,6 +14,7 @@ mod v0004_benachrichtigungen;
 mod v0005_target_agnostic_starter_decks;
 mod v0006_email_verified_at;
 mod v0007_oidc_identity_providers;
+mod v0008_draft_deadline_and_expanded_decks;
 
 type Registry = MigrationRegistry<dyn UpMigration<libsql::Transaction, libsql::Error>>;
 
@@ -27,6 +28,7 @@ pub static MIGRATIONS: LazyLock<Registry> = LazyLock::new(|| {
     registry.add(v0005_target_agnostic_starter_decks::Migration);
     registry.add(v0006_email_verified_at::Migration);
     registry.add(v0007_oidc_identity_providers::Migration);
+    registry.add(v0008_draft_deadline_and_expanded_decks::Migration);
     registry
 });
 

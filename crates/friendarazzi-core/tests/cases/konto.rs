@@ -266,6 +266,7 @@ async fn unverified_user_allowed_one_game_blocked_on_second_until_verified() {
                 title: NonEmptyString::neu("Erste Runde").unwrap(),
                 grid_size: GridSize::Three,
                 visibility_mode: VisibilityMode::LiveFeed,
+                draft_deadline_at: None,
             },
         )
         .await
@@ -280,6 +281,7 @@ async fn unverified_user_allowed_one_game_blocked_on_second_until_verified() {
                 title: NonEmptyString::neu("Zweite Runde").unwrap(),
                 grid_size: GridSize::Three,
                 visibility_mode: VisibilityMode::LiveFeed,
+                draft_deadline_at: None,
             },
         )
         .await
@@ -299,6 +301,7 @@ async fn unverified_user_allowed_one_game_blocked_on_second_until_verified() {
                 title: NonEmptyString::neu("Fremde Runde").unwrap(),
                 grid_size: GridSize::Three,
                 visibility_mode: VisibilityMode::LiveFeed,
+                draft_deadline_at: None,
             },
         )
         .await

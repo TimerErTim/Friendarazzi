@@ -36,6 +36,10 @@ import {
 import { Wordmark } from "@/components/brand/wordmark";
 import { BingoBoard } from "@/components/friendarazzi/bingo-board";
 import { CaptureTileDialog } from "@/components/friendarazzi/capture-tile-dialog";
+import {
+  type DeadlinePresetKey,
+  DraftDeadlinePicker,
+} from "@/components/friendarazzi/draft-deadline-picker";
 import { FocusTaskList } from "@/components/friendarazzi/focus-task-list";
 import { HuntViewToggle } from "@/components/friendarazzi/hunt-view-toggle";
 import { PhotoLightbox } from "@/components/friendarazzi/photo-lightbox";
@@ -563,6 +567,10 @@ function AuthenticatedHome() {
   const [visibilityMode, setVisibilityMode] = useState<VisibilityMode>(
     VisibilityMode.Undercover,
   );
+  const [deadlinePreset, setDeadlinePreset] =
+    useState<DeadlinePresetKey>("none");
+  const [deadlineCustomLocal, setDeadlineCustomLocal] = useState("");
+  const [draftDeadlineAt, setDraftDeadlineAt] = useState<string | null>(null);
   const [inviteCode, setInviteCode] = useState("");
   const [boardViewMode, setBoardViewMode] = useState<HuntViewMode>(() =>
     loadHuntViewMode(),
@@ -670,8 +678,12 @@ function AuthenticatedHome() {
       title,
       gridSize: Number(gridSize),
       visibilityMode,
+      draftDeadlineAt,
     });
     setCreateOpen(false);
+    setDeadlinePreset("none");
+    setDeadlineCustomLocal("");
+    setDraftDeadlineAt(null);
     router.push(gameHref(created.id));
   }
 
@@ -1015,6 +1027,20 @@ function AuthenticatedHome() {
                 })}
               </div>
             </fieldset>
+
+            <DraftDeadlinePicker
+              preset={deadlinePreset}
+              customLocalValue={deadlineCustomLocal}
+              currentIso={draftDeadlineAt}
+              onSelectPreset={(preset, nextIso) => {
+                setDeadlinePreset(preset);
+                setDraftDeadlineAt(nextIso);
+              }}
+              onCustomChange={(local, nextIso) => {
+                setDeadlineCustomLocal(local);
+                setDraftDeadlineAt(nextIso);
+              }}
+            />
 
             {mutations.createGame.isError ? (
               <Alert variant="error">

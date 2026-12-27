@@ -13,7 +13,7 @@ use friendarazzi_core::{
     domain::{
         Benutzer, BenutzerId, Board, Capture, EmailAdresse, Game, GridSize, InviteCode,
         NeueBenachrichtigung, NeuerBenutzer, NewGame, NonEmptyString, PromptSource,
-        PromptSubmission, PromptSubmissionId, READY_GRACE_PERIOD_SECONDS, StarterDeck,
+        PromptSubmission, PromptSubmissionId, PromptText, READY_GRACE_PERIOD_SECONDS, StarterDeck,
         VisibilityMode, builtin_starter_decks,
         konto::{KlartextPasswort, NeuesKonto, hash_password},
         target_quotas_for_author,
@@ -620,6 +620,7 @@ async fn create_lobby_with_players(
             title: NonEmptyString::neu(title).change_context(SeedError)?,
             grid_size,
             visibility_mode,
+            draft_deadline_at: None,
             created_at,
         })
         .await
@@ -663,7 +664,7 @@ fn build_deck_submissions(
         for _ in 0..count {
             let raw_prompt = &deck.prompts[prompt_cursor % deck.prompts.len()];
             prompt_cursor += 1;
-            let text = NonEmptyString::neu(raw_prompt.clone()).change_context(SeedError)?;
+            let text = PromptText::new(raw_prompt).change_context(SeedError)?;
             submissions.push(
                 PromptSubmission::new(
                     PromptSubmissionId(Uuid::new_v4()),

@@ -28,6 +28,7 @@ export function CaptureTileDialog({
   onTogglePin,
   onClose,
   onCaptured,
+  onSubmitOffline,
 }: {
   gameId: string;
   tile: BoardTileView | null;
@@ -35,6 +36,7 @@ export function CaptureTileDialog({
   onTogglePin: (tileId: string) => void;
   onClose: () => void;
   onCaptured?: (tileId: string) => void;
+  onSubmitOffline?: (tileId: string, file: File) => Promise<unknown>;
 }) {
   const mutations = useFriendarazziMutations();
   const { reset: resetCaptureMutation } = mutations.submitCapture;
@@ -68,6 +70,13 @@ export function CaptureTileDialog({
     const submittedTileId = tile.id;
     setIsPreparingUpload(true);
     try {
+      if (onSubmitOffline) {
+        await onSubmitOffline(submittedTileId, selectedFile);
+        setSelectedFile(null);
+        onCaptured?.(submittedTileId);
+        onClose();
+        return;
+      }
       const normalized = await normalizeImageForUpload(selectedFile);
       await mutations.submitCapture.mutateAsync({
         gameId,

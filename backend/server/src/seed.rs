@@ -468,7 +468,7 @@ async fn seed_notifications(
     let (completed_notif, _) = NeueBenachrichtigung::spiel_beendet(
         anna_id,
         completed_game_id,
-        anna_id,
+        Some(anna_id),
         now - Duration::days(2) + Duration::minutes(110),
     );
     let mut created_completed = uow
@@ -621,6 +621,7 @@ async fn create_lobby_with_players(
             grid_size,
             visibility_mode,
             draft_deadline_at: None,
+            ends_at: None,
             created_at,
         })
         .await
